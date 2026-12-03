@@ -1,11 +1,11 @@
-# Códigos Utilizados 🛠️
+# Comandos e Diagnóstico 🛠️
 
 Comandos e configurações utilizados no projeto SMART CAMARO (ROS2 Jazzy + Gazebo Harmonic).
 
 ## Compilação do Workspace
 
 ```shell
-cd ~/noblecamaro-main/src/camaro_description && \
+cd ~/noblecamaro/camaro-sim && \
     colcon build --symlink-install
 ```
 
@@ -13,7 +13,7 @@ Configuração no `.bashrc`:
 
 ```shell
 source /opt/ros/jazzy/setup.bash
-source ~/noblecamaro-main/install/setup.bash
+source ~/noblecamaro/camaro-sim/install/setup.bash
 export ROS_DOMAIN_ID=70
 ```
 
@@ -23,17 +23,17 @@ export ROS_DOMAIN_ID=70
 |-------|---------|
 | Subir o mundo (Gazebo) | `ros2 launch camaro_description gazebo.launch.py` |
 | Abrir o robô + RViz (sem Nav2) | `ros2 launch camaro_description display.launch.py` |
-| SLAM + Navegação + RViz | `ros2 launch camaro_description nav2.launch.py` |
-| Navegação com mapa salvo | `ros2 launch camaro_description nav2.launch.py map_file:=/caminho/mapa.yaml` |
+| Navegação (Nav2 + AMCL + RViz) | `ros2 launch camaro_description nav2.launch.py` |
+| Navegação com mapa salvo | `ros2 launch camaro_description nav2.launch.py map:=/caminho/mapa.yaml` |
 | Teleoperador (WASD/joystick) | `ros2 run camaro_description camaro_teleop.py` |
 
 ## Tópicos e Serviços
 
 - Teleoperador publica em: `/cmd_vel`
 - LiDAR bruto: `/scan` → filtrado: `/scan_filtered`
-- Salvar mapa SLAM:
+- Salvar o mapa criado pelo SLAM (passo a passo na seção 2.4 do [guia](../Simulacao.md)):
   ```shell
-  ros2 service call /camaro/slam_toolbox/save_map slam_toolbox/srv/SaveMap "name: {data: 'my_map'}"
+  ros2 run nav2_map_server map_saver_cli -f ~/meu_mapa
   ```
 
 ## Correção do Filtro do LiDAR
@@ -87,7 +87,7 @@ scan_to_scan_filter_chain:
   ros2 topic echo /scan --field ranges --once | grep -c "nan"
   ros2 topic echo /scan_filtered --field ranges --once | grep -c "nan"
   ```
-- Verificar transformção do LiDAR:
+- Verificar transformação do LiDAR:
   ```shell
-  ros2 run tf2_ros tf2_echo lidarA2 lidarA2
+  ros2 run tf2_ros tf2_echo base_link lidarA2
   ```

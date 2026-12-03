@@ -1,7 +1,7 @@
-# Camaro Dashboard — Documentação Técnica Completa
+# Dashboard do Camaro — Documentação Técnica
 
 > **Documento de referência para artigo científico e reprodução do projeto.**
-> Descreve o `camaro_dashboard`: estação web de controle e delivery do robô
+> Descreve o dashboard (`camaro-ihm/`): estação web de controle e delivery do robô
 > autônomo **Camaro** — ideia geral, arquitetura, códigos, câmeras, chatbot,
 > servidor, dependências, comandos e estado atual.
 
@@ -38,7 +38,7 @@ o mínimo de alterações, já que os tópicos ROS seguem o mesmo padrão de nom
 O Camaro é um robô móvel com **direção Ackermann** (como um carro: rodas
 dianteiras esterçam, traseiras são fixas), em migração de ROS 1 para
 **ROS 2 Jazzy**, com simulação no **Gazebo Harmonic**. O pacote de simulação
-chama-se `noblecamaro-main` (pacote ROS `camaro_description`) e inclui
+fica na pasta `camaro-sim/` deste repositório (pacote ROS `camaro_description`) e inclui
 modelo URDF/Xacro, mundos de corredor com salas, SLAM (slam_toolbox),
 navegação autônoma (Nav2) e teleoperação manual.
 
@@ -99,7 +99,7 @@ integração com o protótipo real — mesmo veículo Camaro, em tamanho real �
 ### 3.1. Estrutura de pastas
 
 ```
-camaro_dashboard/
+camaro-ihm/
 ├── index.html            # página única (portal + cliente + admin)
 ├── css/
 │   ├── variables.css     # tema (cores, fontes, raios, sombras)
@@ -423,9 +423,14 @@ pedido → entrega → nota → IA melhor.
 
 ### 9.2. Dashboard (venv Python)
 
-```
-flask==3.1.3  flask-cors==6.0.5  requests==2.34.2
-werkzeug==3.1.8  (+ roslibpy, para o robot_bridge)
+Tudo está no `requirements.txt` (Flask, flask-cors, requests, werkzeug e
+`roslibpy`, usado pelo `robot_bridge`). Crie a venv uma vez:
+
+```shell
+sudo apt install python3.12-venv
+cd ~/noblecamaro/camaro-ihm/backend
+python3 -m venv venv
+venv/bin/pip install -r ../requirements.txt
 ```
 
 Navegador moderno (Chrome/Firefox) para o frontend; nada a instalar nele.
@@ -436,16 +441,16 @@ Navegador moderno (Chrome/Firefox) para o frontend; nada a instalar nele.
 
 ```shell
 # 1 — Compilar a simulação (uma vez; symlink faz o launch valer na hora)
-cd ~/noblecamaro-main/src/camaro_description && colcon build --symlink-install
+cd ~/noblecamaro/camaro-sim && colcon build --symlink-install
 source /opt/ros/jazzy/setup.bash
-source ~/noblecamaro-main/install/setup.bash
+source ~/noblecamaro/camaro-sim/install/setup.bash
 
 # 2 — Subir a simulação (traz Gazebo + image_bridge + web_video_server + rosbridge)
 ros2 launch camaro_description gazebo.launch.py world:=corridor_rooms_high.sdf
 # (mundo leve alternativo: world:=corridor_rooms_light.sdf)
 
 # 3 — Subir o dashboard INTEIRO com um comando (backend + Chrome)
-cd ~/camaro_dashboard
+cd ~/noblecamaro/camaro-ihm
 python3 abrir_site.py
 # (valida venv, porta 5000 e saúde do backend; log em /tmp/camaro_backend.log)
 # Manual, se preferir: ./backend/venv/bin/python3 backend/server.py
@@ -530,6 +535,6 @@ tela precisa ser reescrita.
 
 ---
 
-*Documento gerado a partir do código-fonte vigente do `camaro_dashboard` e
+*Documento gerado a partir do código-fonte vigente do dashboard (`camaro-ihm/`) e
 do pacote `camaro_description` (simulação), para fins de artigo científico
 e reprodução do experimento.*

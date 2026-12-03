@@ -1,24 +1,44 @@
-# SMART CAMARO
+# SMART CAMARO 🚗
 
-Projeto em desenvolvimento que busca migrar e evoluir o robô Camaro do ROS1 para o ROS2 Jazzy, implementando navegação autônoma em um veículo com direção Ackermann voltado para delivery, utilizando Gazebo Harmonic como ambiente de simulação
+<p align="center">
+  <img src="doc/image/Robo/frente_camaro_com_ultrassonicos.jpg" width="650" alt="Smart Camaro">
+</p>
 
-1. O projeto inclui a simulação completa do robô com SLAM e navegação autônoma via Nav2
-2. Abra "Simulação.md" para ler o tutorial de como utilizar a simulação
-3. O robô físico é equipado com uma câmera ZED 2 e um LiDAR — a integração dos sensores reais está planejada para etapas futuras
-4. Por utilizar direção Ackermann, o projeto possui desafios e soluções de navegação distintos dos robôs diferenciais
+### Robô de entregas autônomo do GIPAR, com direção Ackermann, migrado do ROS1 para o ROS2 Jazzy com simulação no Gazebo Harmonic
 
-## Especificações Técnicas Principais
+1. O projeto tem três partes: **`camaro-sim`** (simulação), **`camaro-main`** (robô físico) e **`camaro-ihm`** (painel web)
+2. [Clique aqui](doc/Simulacao.md) para ler o tutorial da simulação: instalação, Gazebo, teleoperador, Nav2 e SLAM
+3. O robô físico está sendo remontado com um ESP32 no lugar do Arduino Mega. Os detalhes estão em [Camaro.md](doc/Camaro.md)
+4. O painel web (pedidos, telemetria, câmeras e assistente com IA) está em [`camaro-ihm`](camaro-ihm/README.md)
+5. Por usar direção Ackermann (o robô não gira no próprio eixo), a navegação tem desafios e soluções diferentes das de um robô diferencial
 
-- **Direção**: Ackermann (distância entre eixos 0.71m, bitola 0.46m)
-- **Chassi**: collision box 0.6 x 0.46 x 0.15m — malha real 1.2 x 0.66 x 0.36m
-- **Rodas**: `rodanova.glb` (diâmetro 0.22m, largura 0.072m)
-- **LiDAR**: `lidarA2` em (0.55, 0, 0.06)m sobre o `base_link` (colado na parte de baixo do chassi, na altura das rodas)
-- **Raio mínimo de curvatura**: 1.04m
-- **Configurações completas**: `SIMULAÇÃO.MD` (seção "Especificações Técnicas")
+## Estrutura do repositório
 
-## Regras de Projeto 🚀📋
+```
+noblecamaro/
+├── camaro-sim/      # workspace ROS2 da simulação (pacote camaro_description)
+├── camaro-main/     # robô físico: firmware do ESP32, placa, pacotes ROS2 reais
+├── camaro-ihm/      # painel web (Flask + HTML/JS)
+└── doc/
+    ├── Simulacao.md     # tutorial da simulação
+    ├── Camaro.md        # robô físico
+    ├── Documentos/      # comandos do dia a dia, migração ROS1 → ROS2
+    └── image/           # fotos e imagens dos documentos
+```
 
-Para a plena organização e desenvolvimento do projeto, todos os commits de novas contribuições devem ser feitos fora do branch principal:
+## Especificações técnicas principais
 
-- Crie uma nova branch com o nome do seu enfoque no projeto
-- Ou faça commit no branch chamado "Desenvolvimento"
+- **Direção**: Ackermann (distância entre eixos 0,71 m, bitola 0,46 m)
+- **Chassi**: collision box 0,6 × 0,46 × 0,15 m (malha real 1,2 × 0,66 × 0,36 m)
+- **Rodas**: `rodanova.glb` (diâmetro 0,22 m, largura 0,072 m)
+- **LiDAR**: RPLIDAR A2 (`lidarA2`) em (0,55; 0; 0,06) m sobre o `base_link`
+- **Câmera**: ZED 2i (RGB + profundidade + nuvem de pontos)
+- **Raio mínimo de curva**: 1,04 m
+- **Tabela completa**: seção "Especificações Técnicas" do [tutorial da simulação](doc/Simulacao.md)
+
+## Regras de projeto 🚀📋
+
+Para manter o projeto organizado, todos os commits de novas contribuições devem ser feitos fora da branch principal:
+
+- Crie uma nova branch com o nome do seu foco no projeto
+- Ou faça commit na branch `Desenvolvimento`

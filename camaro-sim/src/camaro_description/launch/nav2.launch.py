@@ -15,7 +15,13 @@ def generate_launch_description():
     )
     nav2_params   = PathJoinSubstitution([pkg, 'config', LaunchConfiguration('params_file')])
     filter_params = os.path.join(pkg, 'config', 'laser_filter.yaml')
-    map_file      = os.path.join(pkg, 'maps', 'corridor_rooms.yaml')  # <- seu mapa novo
+    # Mapa usado pelo map_server: ros2 launch ... nav2.launch.py map:=/caminho/mapa.yaml
+    map_arg = DeclareLaunchArgument(
+        'map',
+        default_value=os.path.join(pkg, 'maps', 'corridor_rooms.yaml'),
+        description='Arquivo .yaml do mapa (padrão: maps/corridor_rooms.yaml)'
+    )
+    map_file = LaunchConfiguration('map')
 
     params = [nav2_params, {'use_sim_time': True}]
 
@@ -155,6 +161,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         params_arg,
+        map_arg,
         laser_filter,
         *localization_nodes,
         nav2_nodes,

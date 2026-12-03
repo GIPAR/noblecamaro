@@ -59,7 +59,7 @@ def checar_ambiente() -> str:
     """Valida tudo antes de subir. Retorna o Python a usar. Sai com erro claro."""
     if not os.path.isfile(SERVER_PY):
         print(f"[ERRO] Servidor nao encontrado: {SERVER_PY}")
-        print("       Rode este script de dentro da pasta camaro_dashboard.")
+        print("       Rode este script de dentro da pasta camaro-ihm.")
         sys.exit(1)
     if os.path.isfile(VENV_PY):
         return VENV_PY

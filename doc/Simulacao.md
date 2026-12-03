@@ -1,13 +1,13 @@
-# CAMARO SIM
+# Smart Camaro — Guia da Simulação 🌎
 
 Tutorial de como utilizar o robô de entregas autônomo "Camaro" (GIPAR) em
 um ambiente virtual chamado "Gazebo". Atualmente, está incluso no projeto
 o mapeamento (SLAM), a navegação autônoma via Nav2 e o teleoperador para
 controle manual do robô.
 
-> ⚠️ Este tutorial cobre **apenas a simulação**. A parte física (Arduino,
-> sensores reais, integração com o dashboard/LLM) fica para um tutorial à
-> parte.
+> ⚠️ Este tutorial cobre **apenas a simulação**. O robô físico está em
+> [`Camaro.md`](Camaro.md) e o painel web em
+> [`camaro-ihm`](../camaro-ihm/README.md).
 
 1 - O projeto ainda está em desenvolvimento (migração de ROS1 para ROS2
 Jazzy em andamento), severas atualizações são esperadas ao longo deste
@@ -62,8 +62,18 @@ sudo apt install python3-colcon-* \
     ros-jazzy-slam-toolbox \
     ros-jazzy-nav2-map-server \
     ros-jazzy-navigation2 \
-    ros-jazzy-nav2-bringup
+    ros-jazzy-nav2-bringup \
+    ros-jazzy-laser-filters \
+    ros-jazzy-ros-gz-image \
+    ros-jazzy-web-video-server \
+    ros-jazzy-rosbridge-server \
+    ros-jazzy-xacro \
+    python3-opencv
 ```
+
+> `laser-filters` é usado pelo `nav2.launch.py` (filtro do LiDAR);
+> `ros-gz-image`, `web-video-server`, `rosbridge-server` e `python3-opencv`
+> são usados pelo `gazebo.launch.py` (câmeras e conexão com o dashboard).
 
 O Camaro usa direção Ackermann simulada pelo plugin nativo do Gazebo
 Harmonic (`gz-sim-ackermann-steering-system`). Ele já vem embutido no
@@ -82,24 +92,26 @@ pip install pygame --break-system-packages
 
 ### 1.2 - Preparando o Workspace
 
-Com os arquivos baixados deste GitHub, mova a pasta "noblecamaro-main"
-para o diretório padrão do seu computador, e em ***um novo terminal***
-use os seguintes comandos para compilar a simulação:
+Clone o repositório na sua pasta pessoal. A pasta `camaro-sim/` já é um
+workspace ROS2 (o pacote fica em `camaro-sim/src/camaro_description`).
+Em ***um novo terminal***, compile:
 
 ```shell
-cd ~/noblecamaro-main/camaro_description && \
+git clone https://github.com/GIPAR/noblecamaro.git ~/noblecamaro
+cd ~/noblecamaro/camaro-sim && \
     colcon build --symlink-install
 ```
 
-> Ajuste o caminho acima caso o `camaro_description` esteja em uma
-> subpasta diferente dentro do `noblecamaro-main` no seu workspace.
+> Rode o `colcon build` sempre de dentro de `camaro-sim/` (a raiz do
+> workspace), nunca de dentro de `src/`. Assim as pastas `build/`,
+> `install/` e `log/` são criadas no lugar certo.
 
 Agora devemos permitir que nosso pacote seja encontrado pelo sistema,
 junto com o ROS. Para isso, rode os seguintes comandos:
 
 ```shell
 echo "source /opt/ros/jazzy/setup.bash" >> ~/.bashrc && \
-    echo "source ~/noblecamaro-main/camaro_description/install/setup.bash" >> ~/.bashrc && \
+    echo "source ~/noblecamaro/camaro-sim/install/setup.bash" >> ~/.bashrc && \
     echo "export ROS_DOMAIN_ID=0" >> ~/.bashrc && \
     echo "echo "Terminal Ativado no Domínio do ROS: '"${ROS_DOMAIN_ID}"'"" >> ~/.bashrc
 ```
@@ -131,9 +143,7 @@ visualizar TFs, sensores e o modelo (sem Nav2/SLAM ainda), use:
 ros2 launch camaro_description display.launch.py
 ```
 
-> Confira se os nomes dos argumentos (`world:=`, etc.) batem exatamente
-> com os que estão nos seus arquivos de launch — ajuste se for
-> diferente.
+> Sem o argumento `world:=`, o padrão é o `corridor_rooms_high.sdf`.
 
 ### 2.2 - Controlando pelo Teleoperador
 
@@ -152,40 +162,22 @@ reconhecidos (não basta digitar direto no terminal).
 > bridge do Gazebo consome via remap). O tópico pode ser alterado em
 > tempo real pela interface (clique no campo "Tópico" no rodapé).
 
-### 2.3 - Inicializando o SLAM
+### 2.3 - Navegação Autônoma 🗺️
 
-Para mapear o ambiente em tempo real enquanto navega, suba o SLAM junto
-com o RViz2. Normalmente isso é feito habilitando o SLAM no próprio
-launch de navegação:
+Com o mundo rodando (seção 2.1), suba o Nav2 em outro terminal:
 
 ```shell
-ros2 launch camaro_description nav2.launch.py slam:=true
+ros2 launch camaro_description nav2.launch.py
 ```
 
-Assim como na NARA, o mapa pode ser salvo diretamente pelo slam_toolbox:
+Ele carrega o mapa pronto do corredor (`maps/corridor_rooms.yaml`), se
+localiza com o **AMCL**, liga o filtro do LiDAR e abre o RViz2. Para mandar
+o robô andar, use o botão **"2D Goal Pose"** no RViz2.
+
+Para usar outro mapa salvo:
 
 ```shell
-ros2 service call /camaro/slam_toolbox/save_map slam_toolbox/srv/SaveMap "name: {data: 'my_map'}"
-```
-
-> Se o seu `nav2.launch.py` usar outro nome de argumento para ativar o
-> SLAM (em vez de `slam:=true`), ou se o SLAM estiver num launch
-> separado, me fala o nome certo que eu ajusto essa seção.
-
-### 2.4 - Inicializando a Navegação Autônoma 🗺️
-
-#### 2.4.1 - Navegação Autônoma com SLAM
-
-Com o SLAM ativado (seção 2.3), o próprio `nav2.launch.py` já cuida da
-navegação autônoma enquanto mapeia e se localiza em tempo real.
-
-#### 2.4.2 - Nav2 com um Mapa Previamente Salvo
-
-Quando já existe um mapa gerado e salvo no computador, suba o Nav2 sem o
-SLAM, passando o mapa direto:
-
-```shell
-ros2 launch camaro_description nav2.launch.py map_file:=/coloque/o/caminho/do/arquivo/aqui/nome_do_seu_mapa.yaml
+ros2 launch camaro_description nav2.launch.py map:=/caminho/do/seu_mapa.yaml
 ```
 
 O perfil do Nav2 acompanha o mundo escolhido, pelo argumento `params_file`:
@@ -197,6 +189,39 @@ O perfil do Nav2 acompanha o mundo escolhido, pelo argumento `params_file`:
 ```shell
 ros2 launch camaro_description nav2.launch.py params_file:=nav2_params_high.yaml
 ```
+
+### 2.4 - Criando um Mapa Novo (SLAM)
+
+O `nav2.launch.py` **não** faz mapeamento: ele usa um mapa já pronto. Para
+mapear um mundo novo, use o `slam_toolbox` com a configuração do pacote
+(`config/slam_params.yaml`, que lê o `/scan_filtered`). Com o Gazebo
+rodando e **sem** o `nav2.launch.py` aberto:
+
+```shell
+# terminal 1: filtro do LiDAR (gera o /scan_filtered)
+ros2 run laser_filters scan_to_scan_filter_chain --ros-args \
+    --params-file $(ros2 pkg prefix camaro_description)/share/camaro_description/config/laser_filter.yaml \
+    -p use_sim_time:=true
+
+# terminal 2: SLAM
+ros2 launch slam_toolbox online_async_launch.py use_sim_time:=true \
+    slam_params_file:=$(ros2 pkg prefix camaro_description)/share/camaro_description/config/slam_params.yaml
+
+# terminal 3: dirija o robô pelo mapa todo
+ros2 run camaro_description camaro_teleop.py
+```
+
+Quando o mapa estiver completo, salve:
+
+```shell
+ros2 run nav2_map_server map_saver_cli -f ~/meu_mapa
+```
+
+Isso gera `meu_mapa.yaml` + `meu_mapa.pgm`, que você usa com
+`nav2.launch.py map:=~/meu_mapa.yaml`.
+
+> ⚠️ Esse fluxo de mapeamento ainda não foi testado do começo ao fim
+> nesta versão. Se algo não bater, avise na branch `Desenvolvimento`.
 
 Nota: o Nav2 espera que a localização inicial do robô seja a coordenada
 (0, 0) do mapa. Se não for, publique a pose inicial pelo "2D Pose

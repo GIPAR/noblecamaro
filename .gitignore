@@ -19,3 +19,7 @@ Thumbs.db
 
 # Cache do Gazebo
 .gazebo/
+# Dashboard: venv e dados locais (cada um tem os seus)
+venv/
+camaro-ihm/backend/sessions.json
+camaro-ihm/backend/*.db
