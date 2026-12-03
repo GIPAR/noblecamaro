@@ -10,8 +10,8 @@ firmware e a integração dos sensores reais com o ROS2.
 
 ## Onde fica cada coisa
 
-O código do robô físico fica em [`camaro-main/`](../camaro-main/), no
-seguinte estrutura:
+O código do robô físico fica em [`camaro-main/`](../camaro-main/), com
+a seguinte estrutura:
 
 | Pasta (planejada) | Conteúdo |
 |-------------------|----------|

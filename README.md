@@ -1,9 +1,5 @@
 # SMART CAMARO 🚗
 
-<p align="center">
-  <img src="doc/image/Robo/frente_camaro_com_ultrassonicos.jpg" width="650" alt="Smart Camaro">
-</p>
-
 ### Robô de entregas autônomo do GIPAR, com direção Ackermann, migrado do ROS1 para o ROS2 Jazzy com simulação no Gazebo Harmonic
 
 1. O projeto tem três partes: **`camaro-sim`** (simulação), **`camaro-main`** (robô físico) e **`camaro-ihm`** (painel web)
