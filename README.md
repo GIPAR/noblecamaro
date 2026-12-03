@@ -1,5 +1,10 @@
 # SMART CAMARO 🚗
 
+<p align="center">
+  <img src="doc/image/Dashboard/09_admin_cameras_aovivo.jpg" width="800" alt="Central de controle do Camaro com as câmeras da simulação ao vivo">
+  <br><em>Central de controle (camaro-ihm) com as câmeras do Camaro na simulação, ao vivo</em>
+</p>
+
 ### Robô de entregas autônomo do GIPAR, com direção Ackermann, migrado do ROS1 para o ROS2 Jazzy com simulação no Gazebo Harmonic
 
 1. O projeto tem três partes: **`camaro-sim`** (simulação), **`camaro-main`** (robô físico) e **`camaro-ihm`** (painel web)

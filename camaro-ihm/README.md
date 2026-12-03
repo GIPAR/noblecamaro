@@ -29,6 +29,14 @@ de longo prazo é conectar o mesmo painel ao **protótipo físico do Camaro em
 tamanho real** — veículo com direção Ackermann, câmera ZED 2i e LiDAR — com
 o mínimo de alterações, já que os tópicos ROS seguem o mesmo padrão de nomes.
 
+### Telas
+
+| | |
+|---|---|
+| ![Login](../doc/image/Dashboard/01_portal_login.jpg) Portal de login | ![Vitrine](../doc/image/Dashboard/02_cliente_catalogo.jpg) Vitrine do cliente |
+| ![Pedido pelo chatbot](../doc/image/Dashboard/10_cliente_pedido_pelo_chatbot.jpg) Pedido feito pelo chatbot | ![Acompanhamento](../doc/image/Dashboard/04_cliente_acompanhamento.jpg) Acompanhamento da entrega |
+| ![Fila do admin](../doc/image/Dashboard/06_admin_fila_pedidos.jpg) Fila de pedidos do admin | ![Câmeras ao vivo](../doc/image/Dashboard/09_admin_cameras_aovivo.jpg) Câmeras ao vivo (RGB + profundidade) |
+
 ---
 
 ## 2. Contexto e motivação
@@ -376,7 +384,7 @@ colorida com geometria idêntica entre si. Sem imagem publicada, o painel
 exibe corretamente "offline".
 
 Evidência fotográfica do fluxo completo (pedido real `ORD_8DD9F07B`, com a
-simulação ligada) na pasta `prints_dashboard/` (Área de Trabalho):
+simulação ligada) (algumas telas estão em [`doc/image/Dashboard/`](../doc/image/Dashboard/)):
 portal, vitrine, carrinho, pedido pelo chatbot, rastreio até ENTREGUE,
 chat de status, fila do admin, pedido EM ROTA e câmeras ao vivo
 (`01_...` a `10_...`, geradas via Playwright + Chrome headless).
