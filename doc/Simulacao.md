@@ -273,7 +273,80 @@ aplica um `LaserScanPolygonFilter` no tópico `/scan` e publica em
 > do nó do filtro está como **`scan_to_scan_filter_chain`** (a chave do YAML
 > precisa bater com o nome do nó para os parâmetros serem lidos).
 
-## 3 - Encerrando a Simulação
+## 3 - Múltiplos Robôs (experimental) 🤖🤖
+
+> ⚠️ **Ideia em desenvolvimento, ainda não validada.** Os launches abaixo
+> sobem vários robôs no mesmo mundo, mas o modelo atual do Camaro
+> (`camaro.xacro` / `camaro.gazebo`) ainda publica o LiDAR e as câmeras em
+> tópicos fixos (`/lidarA2/scan`, `/zed/...`) e não usa `prefix` nos
+> links. Ou seja: com 2+ robôs, **os sensores se misturam**. O controle
+> (`cmd_vel`) e a odometria por robô dependem de o plugin Ackermann usar
+> os tópicos `/model/<nome>/...`. Falta adaptar o modelo para isso.
+
+### 3.1 - Iniciar com vários robôs
+
+```shell
+ros2 launch camaro_description multi_gazebo.launch.py robot_names:=camaro_a,camaro_b,camaro_c
+```
+
+Abre o Gazebo e spawna um robô para cada nome, espaçados 2 m no eixo Y,
+cada um no seu namespace (`/camaro_a/...`, `/camaro_b/...`).
+
+| Argumento | Padrão | O que faz |
+|---|---|---|
+| `robot_names:=` | `camaro_a,camaro_b,camaro_c` | Nomes separados por vírgula |
+| `world:=` | `corridor_rooms` | Mundo da pasta `worlds/` (com ou sem `.sdf`) ou caminho completo |
+| `rviz:=` | `true` | Abre o RViz2 (`multi_camaro.rviz`) com uma cor de laser por robô |
+
+Para controlar cada robô, um terminal por robô:
+
+```shell
+ros2 run camaro_description camaro_teleop.py --ros-args -r __ns:=/camaro_a
+```
+
+### 3.2 - Resetar a posição do robô
+
+Se o robô capotar ou ficar preso, dá pra teleportá-lo sem reiniciar o
+Gazebo:
+
+```shell
+# robô padrão de volta para (0, 0, 0.1)
+ros2 launch camaro_description reset_robot.launch.py
+
+# um robô específico
+ros2 launch camaro_description reset_robot.launch.py robot_name:=camaro_a x:=0.0 y:=0.0
+
+# ou pelo script direto
+ros2 run camaro_description reset_robot.py --robot camaro_b --x 0.0 --y 2.0
+```
+
+> O nome do mundo **dentro** do Gazebo é `default` em todos os mundos do
+> pacote (é o padrão do `world:=`/`--world`).
+
+### 3.3 - Colocar o robô de um amigo na simulação 🤝
+
+1. Copie o pacote do robô dele para `camaro-sim/src/` e recompile:
+   ```shell
+   cd ~/noblecamaro/camaro-sim && colcon build --symlink-install
+   source install/setup.bash
+   ```
+2. Com a simulação rodando, spawne o robô dele informando o pacote e o
+   arquivo do modelo:
+   ```shell
+   ros2 launch camaro_description spawn_robot.launch.py \
+       robot_name:=robo_amigo robot_namespace:=robo_amigo \
+       urdf_package:=meu_robo_description urdf_file:=urdf/robo.xacro \
+       x:=2.0 y:=0.0
+   ```
+3. Cada robô fica no seu namespace (ex.: `/robo_amigo/cmd_vel`).
+
+### 3.4 - O que falta para funcionar de verdade
+
+- [ ] `camaro.xacro`: aceitar o argumento `prefix` nos nomes de links e juntas
+- [ ] `camaro.gazebo`: tópicos de sensores e do plugin Ackermann por robô (`/model/<nome>/...`)
+- [ ] Testar 2 robôs juntos com teleop e conferir TF, odometria e LiDAR de cada um
+
+## 4 - Encerrando a Simulação
 
 Para fechar tudo de forma limpa, use `Ctrl+C` em cada terminal (Gazebo,
 Nav2/SLAM, teleop) e aguarde o encerramento antes de fechar o terminal,

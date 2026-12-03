@@ -80,6 +80,7 @@ install(PROGRAMS
   ${CMAKE_CURRENT_SOURCE_DIR}/scripts/tf_remapper.py
   ${CMAKE_CURRENT_SOURCE_DIR}/scripts/camaro_teleop.py
   ${CMAKE_CURRENT_SOURCE_DIR}/scripts/depth_viz_node.py
+  ${CMAKE_CURRENT_SOURCE_DIR}/scripts/reset_robot.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
