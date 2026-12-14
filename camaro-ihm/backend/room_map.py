@@ -49,3 +49,34 @@ def approach_point(pose, distance=APPROACH_DISTANCE):
     ax = x - distance * math.cos(yaw)
     ay = y - distance * math.sin(yaw)
     return (ax, ay, yaw)
+
+# ─── Distâncias pelo mapa (substitui a tabela nominal) ─────────────────────
+# Visita a uma sala = eixo do corredor -> ponto de aproximação -> porta ->
+# checkpoint, e volta pelo mesmo caminho. Polilinha: limite inferior do
+# caminho real do Ackermann (ignora o raio mínimo de curva).
+import itertools
+
+
+def _leg(key):
+    ax, ay, _ = approach_point(DOORS[key])
+    return [(ax, 0.0), (ax, ay), DOORS[key][:2], ROOMS[key][:2]]
+
+
+def tour_length(keys):
+    """Comprimento (m) de base -> salas na ordem dada -> base."""
+    pts = [BASE[:2]]
+    for k in keys:
+        leg = _leg(k)
+        pts += leg + list(reversed(leg))[1:]
+    pts.append(BASE[:2])
+    return sum(math.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(pts, pts[1:]))
+
+
+def one_way_distance(key):
+    return tour_length([key]) / 2
+
+
+def best_order(keys):
+    """Ordem de visita de menor comprimento (enumeração; no máximo 4! = 24)."""
+    keys = list(dict.fromkeys(keys))
+    return list(min(itertools.permutations(sorted(keys)), key=lambda p: (round(tour_length(p), 3), p))) if keys else []

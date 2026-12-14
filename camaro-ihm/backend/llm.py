@@ -106,7 +106,7 @@ def find_all_products_in_text(text: str, products: list) -> list:
             if pid in matched_ids:
                 continue
             keywords = product_patterns.get(pid, [p["name"].lower()])
-            if any(k in segment for k in keywords):
+            if any(_kw_in(k, segment) for k in keywords):
                 qty = extract_quantity(segment)
                 matched_ids.add(pid)
                 found.append({
@@ -119,7 +119,7 @@ def find_all_products_in_text(text: str, products: list) -> list:
         for p in products:
             pid = p["id"].lower()
             keywords = product_patterns.get(pid, [p["name"].lower()])
-            if any(k in q for k in keywords):
+            if any(_kw_in(k, q) for k in keywords):
                 qty = extract_quantity(q)
                 found.append({
                     "product": p,
@@ -135,8 +135,17 @@ def find_product_in_text(text: str, products: list) -> dict | None:
     return results[0]["product"] if results else None
 
 
+def _kw_in(keyword: str, text: str) -> bool:
+    """Palavra-chave como palavra inteira (aceita plural): evita 'esp' casar com 'esperando'."""
+    return re.search(r'\b' + re.escape(keyword) + r'(?:e?s)?\b', text) is not None
+
+
+# Números que fazem parte de nomes (modelo do produto, tensão, número da sala) não são quantidade
+_NOT_QUANTITY = re.compile(r'esp\s?32|hc-?sr\s?04|\b\d+\s?v\b|\b(?:sala|lab)\s*-?\s*\w+')
+
+
 def extract_quantity(text: str) -> int:
-    q = text.lower()
+    q = _NOT_QUANTITY.sub(' ', text.lower())
     match = re.search(r'(\d+)\s*(?:x|unidades?|peças?|pecas?|pcs?)?', q)
     if match:
         val = int(match.group(1))
@@ -167,7 +176,9 @@ def extract_room(text: str) -> str | None:
 
 # ─── Batch Suggestion Builder ──────────────────────────────────────────────
 
-ROOM_DISTANCES = {"SALA A": 3, "SALA C": 4, "SALA B": 6, "SALA D": 7}
+from room_map import one_way_distance, best_order, tour_length
+# Distâncias de ida (m) pela geometria do mundo; antes: tabela nominal A=3, C=4, B=6, D=7
+ROOM_DISTANCES = {f"SALA {k}": round(one_way_distance(k)) for k in "ABCD"}
 
 
 def _build_batch_suggestion(pending_orders: list) -> str | None:
@@ -179,10 +190,12 @@ def _build_batch_suggestion(pending_orders: list) -> str | None:
     if len(unique_dests) < 2:
         return None
     # Sort by distance
-    sorted_dests = sorted(unique_dests, key=lambda d: ROOM_DISTANCES.get(d, 5))
-    single_time = sum(ROOM_DISTANCES.get(d, 5) * 3 * 2 for d in unique_dests)  # travel + return each
-    batch_time = sum(ROOM_DISTANCES.get(d, 5) * 3 for d in unique_dests) + 15  # travel all + one return
-    savings = max(0, round((1 - batch_time / single_time) * 100))
+    keys = [d[-1] for d in unique_dests]
+    order = best_order(keys)                       # melhor ordem de visita pelo mapa
+    sorted_dests = [f"SALA {k}" for k in order]
+    single_len = sum(tour_length([k]) for k in keys)   # idas e voltas individuais
+    batch_len = tour_length(order)                     # um único circuito
+    savings = max(0, round((1 - batch_len / single_len) * 100))
     route = " → ".join(sorted_dests) + " → Doca Base"
     ids_str = ", ".join(f"'{o['id']}'" for o in pending_orders)
     return (
@@ -316,7 +329,7 @@ def call_gemini(messages: list, system_context: str) -> str:
 
     data = resp.json()
     try:
-        return data["candidates"][0]["content"]["parts"][0]["text"]
+        return "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])  # Gemini 3.x pode dividir em várias partes
     except (KeyError, IndexError) as e:
         raise RuntimeError(f"Unexpected Gemini response: {data}") from e
 
@@ -369,8 +382,7 @@ def rule_based_response(user_message: str, context_data: dict) -> tuple[list, st
                 order_ids = [o["id"] for o in pending_orders]
                 actions.append({"action": "batch_route", "order_ids": order_ids})
                 dests = " → ".join(
-                    sorted(set(o["destination"] for o in pending_orders),
-                           key=lambda d: ROOM_DISTANCES.get(d, 5))
+                    [f"SALA {k}" for k in best_order([o["destination"][-1] for o in pending_orders])]
                 ) + " → Doca Base"
                 return actions, f"Rota em lote autorizada!\n\n**Rota otimizada:** {dests}\n\nO Camaro irá entregar todos os pedidos sem voltar à base entre as paradas."
             return [], "Preciso de pelo menos 2 pedidos pendentes para criar uma rota em lote."

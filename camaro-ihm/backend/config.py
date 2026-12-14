@@ -7,11 +7,11 @@ import os
 GOOGLE_API_KEY = os.environ.get("GOOGLE_API_KEY", "")
 
 # Modelo Gemini a usar
-GEMINI_MODEL = "gemini-1.5-flash"
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GEMINI_API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
 
 # ─── Servidor ──────────────────────────────────────────────────────────────
-FLASK_PORT = 5000
+FLASK_PORT = int(os.environ.get("FLASK_PORT", "5000"))
 FLASK_DEBUG = os.environ.get("FLASK_DEBUG", "false").lower() == "true"
 
 # ─── Banco de dados ────────────────────────────────────────────────────────

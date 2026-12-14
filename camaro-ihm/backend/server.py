@@ -23,7 +23,7 @@ import requests
 import database as db
 import llm as llm_module
 from robot_bridge import start_bridge, robot_state
-from room_map import ROOMS
+from room_map import ROOMS, one_way_distance, best_order
 from config import FLASK_PORT, FLASK_DEBUG
 
 DASHBOARD_DIR = str(Path(__file__).resolve().parent.parent)
@@ -57,12 +57,9 @@ def _save_sessions(sessions: dict) -> None:
 
 SESSIONS: dict = _load_sessions()
 
-ROOM_DISTANCES: dict = {
-    "SALA A": 3,
-    "SALA C": 4,
-    "SALA B": 6,
-    "SALA D": 7,
-}
+# Distâncias de ida (m) calculadas pela geometria do mundo (room_map.py),
+# no lugar da antiga tabela nominal (A=3, C=4, B=6, D=7).
+ROOM_DISTANCES: dict = {f"SALA {k}": round(one_way_distance(k)) for k in "ABCD"}
 
 # Mapeia o nome usado no sistema ("SALA A") para a chave usada no mundo
 # Gazebo / room_map.py ("A"), onde estão as coordenadas reais dos checkpoints.
@@ -296,7 +293,8 @@ def batch_confirm():
         dist = ROOM_DISTANCES.get(order["destination"], 5)
         orders_with_dist.append((dist, order))
 
-    orders_with_dist.sort(key=lambda x: x[0])
+    _ordem = best_order([o["destination"][-1] for _, o in orders_with_dist])  # melhor ordem pelo mapa
+    orders_with_dist.sort(key=lambda x: _ordem.index(x[1]["destination"][-1]))
 
     confirmed = []
     for dist, order in orders_with_dist:
@@ -501,6 +499,12 @@ def chat():
     for action in result.get("actions", []):
         action_type = action.get("action") or action.get("type")
 
+        # Trava de autorização: despacho vindo do LLM (ou de quem não é operador) vira só proposta;
+        # o operador confirma pelos botões da fila (/api/queue/confirm-all, /api/queue/batch-confirm).
+        if action_type in ("confirm_all", "batch_route") and (user_role != "admin" or result.get("source") != "fallback"):
+            executed_actions.append({"type": "dispatch_proposal", "proposed": action_type})
+            continue
+
         if action_type == "add_to_cart":
             product = db.get_product(action.get("product_id", ""))
             executed_actions.append({
@@ -543,7 +547,8 @@ def chat():
                     if order:
                         dist = ROOM_DISTANCES.get(order["destination"], 5)
                         orders_with_dist.append((dist, order))
-                orders_with_dist.sort(key=lambda x: x[0])
+                _ordem = best_order([o["destination"][-1] for _, o in orders_with_dist])  # melhor ordem pelo mapa
+                orders_with_dist.sort(key=lambda x: _ordem.index(x[1]["destination"][-1]))
                 for dist, order in orders_with_dist:
                     db.update_order_status(order["id"], "preparing")
                     db.enqueue_mission(order["id"], order["destination"], mode="batch", batch_group=batch_group)

@@ -23,7 +23,7 @@ import threading
 import roslibpy
 
 ROSBRIDGE_HOST = "localhost"
-ROSBRIDGE_PORT = 9090
+ROSBRIDGE_PORT = int(__import__("os").environ.get("RB_PORT", "9090"))
 
 ODOM_TOPIC = "/odom"
 ODOM_TYPE = "nav_msgs/Odometry"
