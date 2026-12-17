@@ -65,6 +65,7 @@ private:
   double safety_margin_;
   double max_steering_angle_;
   double publish_rate_hz_;
+  double rear_axle_x_{-0.335};
   std::string local_footprint_topic_;
   std::string global_footprint_topic_;
 

@@ -6,6 +6,8 @@
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <nav2_behaviors/timed_behavior.hpp>
 #include <nav2_msgs/action/back_up.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
+#include <nav2_util/robot_utils.hpp>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -134,6 +136,26 @@ private:
 
   // Raio mínimo de curvatura calculado no configure
   double min_turning_radius_;
+  // v2: geometria do corpo (zonas medidas a partir do casco, nao do LiDAR)
+  bool body_frame_zones_{true};
+  // v2: distancia medida pela odometria (TF), nao por integracao de tempo
+  geometry_msgs::msg::PoseStamped step_start_;
+  bool have_step_start_{false};
+  void resetStep();
+  // v2.1: manobra de N pontos
+  double currentYaw(bool & ok);
+  double start_yaw_{0.0};
+  double arc_dist_{0.0};
+  int cycle_{0};
+  int max_cycles_{4};
+  double target_heading_change_{0.8};
+  double step_t0_{0.0};
+  bool arcStalled();
+  double stepDistance(double fallback_increment);
+  double lidar_x_offset_{0.55};
+  double body_half_length_front_{0.60};
+  double body_half_length_rear_{0.60};
+  double body_half_width_{0.33};
 };
 
 }  // namespace camaro_nav

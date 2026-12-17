@@ -164,8 +164,4 @@ def generate_launch_description():
         bridge,
         clock_bridge,
         frame_remapper,
-        image_bridge,
-        web_video_server,
-        rosbridge,
-        depth_viz,
     ])

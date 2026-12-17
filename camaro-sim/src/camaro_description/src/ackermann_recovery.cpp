@@ -30,6 +30,11 @@ void AckermannRecovery::onConfigure()
   node->declare_parameter(behavior_name_ + ".max_maneuver_time",   30.0);
   node->declare_parameter(behavior_name_ + ".scan_topic",          std::string("scan_filtered"));
   node->declare_parameter(behavior_name_ + ".cmd_vel_topic",       std::string("cmd_vel_nav"));
+  node->declare_parameter(behavior_name_ + ".body_frame_zones",    true);
+  node->declare_parameter(behavior_name_ + ".lidar_x_offset",      0.55);
+  node->declare_parameter(behavior_name_ + ".body_half_length_front", 0.60);
+  node->declare_parameter(behavior_name_ + ".body_half_length_rear",  0.60);
+  node->declare_parameter(behavior_name_ + ".body_half_width",     0.33);
 
   wheelbase_          = node->get_parameter(behavior_name_ + ".wheelbase").as_double();
   max_steering_angle_ = node->get_parameter(behavior_name_ + ".max_steering_angle").as_double();
@@ -42,6 +47,11 @@ void AckermannRecovery::onConfigure()
   max_maneuver_time_  = node->get_parameter(behavior_name_ + ".max_maneuver_time").as_double();
   scan_topic_         = node->get_parameter(behavior_name_ + ".scan_topic").as_string();
   cmd_vel_topic_      = node->get_parameter(behavior_name_ + ".cmd_vel_topic").as_string();
+  body_frame_zones_   = node->get_parameter(behavior_name_ + ".body_frame_zones").as_bool();
+  lidar_x_offset_     = node->get_parameter(behavior_name_ + ".lidar_x_offset").as_double();
+  body_half_length_front_ = node->get_parameter(behavior_name_ + ".body_half_length_front").as_double();
+  body_half_length_rear_  = node->get_parameter(behavior_name_ + ".body_half_length_rear").as_double();
+  body_half_width_    = node->get_parameter(behavior_name_ + ".body_half_width").as_double();
 
   // Raio mínimo de curvatura real do Camaro
   min_turning_radius_ = wheelbase_ / std::tan(max_steering_angle_);
@@ -101,6 +111,10 @@ nav2_behaviors::ResultStatus AckermannRecovery::onRun(
 
   // Reinicia estado
   traveled_dist_      = 0.0;
+  resetStep();
+  cycle_ = 0;
+  { bool ok = false; start_yaw_ = currentYaw(ok); }
+  arc_dist_ = std::clamp(0.7 * (zones.rear_min - min_clearance_rear_), 0.0, 0.60);
   three_point_step_   = ThreePointStep::REVERSE_WITH_STEER;
   maneuver_start_time_ = node_.lock()->now();
 
@@ -110,7 +124,9 @@ nav2_behaviors::ResultStatus AckermannRecovery::onRun(
     safe_backup_dist_,
     steer_direction_ > 0 ? "ESQUERDA" : "DIREITA");
 
-  return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
+  // Nav2 (Jazzy) TimedBehavior: onRun deve retornar SUCCEEDED para que o
+  // ciclo onCycleUpdate seja executado; RUNNING aqui aborta a acao.
+  return nav2_behaviors::ResultStatus{nav2_behaviors::Status::SUCCEEDED};
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -168,7 +184,7 @@ nav2_behaviors::ResultStatus AckermannRecovery::executeSimpleBackup()
 
   // Estimativa de distância percorrida por integração temporal
   // (ciclo do behavior_server ~ 0.1s com cycle_frequency=10Hz)
-  traveled_dist_ += backup_speed_ * 0.1;
+  traveled_dist_ = stepDistance(backup_speed_ * 0.1);
 
   return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
 }
@@ -182,92 +198,78 @@ nav2_behaviors::ResultStatus AckermannRecovery::executeSimpleBackup()
 // ─────────────────────────────────────────────────────────────
 nav2_behaviors::ResultStatus AckermannRecovery::executeThreePoint()
 {
+  // v2.1: manobra de N pontos. Arcos de re e de frente com esterco maximo,
+  // ambos girando o rumo para o mesmo lado (omega com o mesmo sinal), cada
+  // arco limitado pela folga medida a partir do casco; repete ate atingir a
+  // mudanca de rumo alvo ou max_cycles.
   if (!latest_scan_) {
     stopRobot();
     return nav2_behaviors::ResultStatus{nav2_behaviors::Status::FAILED};
   }
-
   auto zones = analyzeScan(*latest_scan_);
-
-  // Angular do esterço máximo em cada passo
-  // Para Ackermann: angular_z = linear_x / turning_radius
-  double angular_max = three_point_speed_ / min_turning_radius_;
+  const double angular_max = three_point_speed_ / min_turning_radius_;
+  bool ok = false;
+  const double yaw = currentYaw(ok);
+  const double dyaw = ok ? std::abs(std::atan2(std::sin(yaw - start_yaw_), std::cos(yaw - start_yaw_))) : 0.0;
 
   switch (three_point_step_)
   {
-    // ── Passo 1: Ré com esterço ──
     case ThreePointStep::REVERSE_WITH_STEER:
     {
-      // Para se bater atrás
-      if (zones.rear_min < min_clearance_rear_) {
-        RCLCPP_INFO(logger_, "3-pontos passo 1: parou por traseira (%.2f m)", zones.rear_min);
+      if (zones.rear_min < min_clearance_rear_ || traveled_dist_ >= arc_dist_ || arcStalled()) {
         stopRobot();
         three_point_step_ = ThreePointStep::FORWARD_WITH_STEER;
-        traveled_dist_ = 0.0;
+        arc_dist_ = std::clamp(0.7 * (zones.front_min - min_clearance_rear_), 0.0, 0.60);
+        traveled_dist_ = 0.0; resetStep();
         return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
       }
-
-      if (traveled_dist_ >= safe_backup_dist_) {
-        stopRobot();
-        three_point_step_ = ThreePointStep::FORWARD_WITH_STEER;
-        traveled_dist_ = 0.0;
-        return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
-      }
-
-      // Ré com esterço no lado com mais espaço
-      publishCmdVel(-three_point_speed_, -steer_direction_ * angular_max);
-      traveled_dist_ += three_point_speed_ * 0.1;
+      publishCmdVel(-three_point_speed_, steer_direction_ * angular_max);
+      traveled_dist_ = stepDistance(three_point_speed_ * 0.1);
       return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
     }
-
-    // ── Passo 2: Avança com esterço oposto ──
     case ThreePointStep::FORWARD_WITH_STEER:
     {
-      // Para se bater na frente
-      if (zones.front_min < (robot_half_length_ + min_clearance_rear_)) {
-        RCLCPP_INFO(logger_, "3-pontos passo 2: parou por frontal (%.2f m)", zones.front_min);
+      if (zones.front_min < min_clearance_rear_ || traveled_dist_ >= arc_dist_ || arcStalled()) {
         stopRobot();
-        three_point_step_ = ThreePointStep::REVERSE_STRAIGHT;
-        traveled_dist_ = 0.0;
+        ++cycle_;
+        if (dyaw >= target_heading_change_ || cycle_ >= max_cycles_) {
+          three_point_step_ = ThreePointStep::DONE;
+        } else {
+          three_point_step_ = ThreePointStep::REVERSE_WITH_STEER;
+          arc_dist_ = std::clamp(0.7 * (zones.rear_min - min_clearance_rear_), 0.0, 0.60);
+        }
+        traveled_dist_ = 0.0; resetStep();
         return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
       }
-
-      if (traveled_dist_ >= safe_backup_dist_ * 0.5) {
-        stopRobot();
-        three_point_step_ = ThreePointStep::REVERSE_STRAIGHT;
-        traveled_dist_ = 0.0;
-        return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
-      }
-
-      // Avança com esterço oposto
       publishCmdVel(three_point_speed_, steer_direction_ * angular_max);
-      traveled_dist_ += three_point_speed_ * 0.1;
+      traveled_dist_ = stepDistance(three_point_speed_ * 0.1);
       return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
     }
-
-    // ── Passo 3: Ré reta final ──
-    case ThreePointStep::REVERSE_STRAIGHT:
-    {
-      if (zones.rear_min < min_clearance_rear_ ||
-          traveled_dist_ >= safe_backup_dist_ * 0.3)
-      {
-        stopRobot();
-        three_point_step_ = ThreePointStep::DONE;
-        return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
-      }
-
-      publishCmdVel(-three_point_speed_, 0.0);
-      traveled_dist_ += three_point_speed_ * 0.1;
-      return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
-    }
-
     case ThreePointStep::DONE:
-      RCLCPP_INFO(logger_, "Manobra de 3 pontos concluída!");
-      return nav2_behaviors::ResultStatus{nav2_behaviors::Status::SUCCEEDED};
-
+      RCLCPP_INFO(logger_, "Manobra de N pontos concluida: %d ciclos, giro %.2f rad", cycle_, dyaw);
+      return nav2_behaviors::ResultStatus{
+        dyaw > 0.05 ? nav2_behaviors::Status::SUCCEEDED : nav2_behaviors::Status::FAILED};
     default:
       return nav2_behaviors::ResultStatus{nav2_behaviors::Status::FAILED};
   }
+}
+
+// v2.1: arco travado (sem avancar) por mais que 3x o tempo nominal + 2 s
+bool AckermannRecovery::arcStalled()
+{
+  auto n = node_.lock();
+  if (!n) return false;
+  const double nominal = arc_dist_ / std::max(three_point_speed_, 1e-3);
+  return (n->now().seconds() - step_t0_) > 3.0 * nominal + 2.0;
+}
+
+double AckermannRecovery::currentYaw(bool & ok)
+{
+  geometry_msgs::msg::PoseStamped p;
+  ok = nav2_util::getCurrentPose(p, *tf_, local_frame_, robot_base_frame_, transform_tolerance_);
+  if (!ok) return 0.0;
+  const auto & q = p.pose.orientation;
+  return std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -283,6 +285,31 @@ AckermannRecovery::ScanZones AckermannRecovery::analyzeScan(
 
   float angle = scan.angle_min;
   float step  = scan.angle_increment;
+
+  if (body_frame_zones_) {
+    // v2: projeta cada ponto no base_link e mede a folga ate o CASCO do robo
+    // (o LiDAR fica na frente do carro; medir "atras" a partir dele
+    //  superestimaria a folga traseira em ~comprimento do robo).
+    const double hw = body_half_width_ + min_clearance_side_;
+    for (int i = 0; i < num_ranges; ++i, angle += step) {
+      float r = scan.ranges[i];
+      if (!std::isfinite(r) || r < scan.range_min || r > scan.range_max) continue;
+      double x = lidar_x_offset_ + r * std::cos(angle);
+      double y = r * std::sin(angle);
+      if (std::abs(y) <= hw) {
+        if (x > 0.0) zones.front_min = std::min(zones.front_min, x - body_half_length_front_);
+        else         zones.rear_min  = std::min(zones.rear_min, -x - body_half_length_rear_);
+      }
+      if (x <= body_half_length_front_ && x >= -body_half_length_rear_) {
+        if (y > 0.0) zones.left_min  = std::min(zones.left_min,  y - body_half_width_);
+        else         zones.right_min = std::min(zones.right_min, -y - body_half_width_);
+      }
+    }
+    for (double * z : {&zones.front_min, &zones.rear_min, &zones.left_min, &zones.right_min}) {
+      *z = std::max(*z, 0.0);
+    }
+    return zones;
+  }
 
   for (int i = 0; i < num_ranges; ++i, angle += step) {
     float r = scan.ranges[i];
@@ -319,26 +346,22 @@ AckermannRecovery::ScanZones AckermannRecovery::analyzeScan(
 AckermannRecovery::ManeuverType AckermannRecovery::decideManuever(
   const ScanZones & zones)
 {
-  double available_rear = zones.rear_min - min_clearance_rear_;
+  const double available_rear  = zones.rear_min - min_clearance_rear_;
+  const double available_front = zones.front_min - min_clearance_rear_;
   double corridor_width = zones.left_min + zones.right_min;
-
-  // Sem espaço nenhum atrás
-  if (available_rear <= 0.0) {
-    return ManeuverType::IMPOSSIBLE;
+  if (body_frame_zones_) {
+    corridor_width = zones.left_min + zones.right_min + 2.0 * body_half_width_;
   }
-
-  // Espaço atrás suficiente E corredor largo o suficiente pro raio mínimo
-  // → ré simples
-  bool corridor_fits_turn = corridor_width >= (min_turning_radius_ * 2.0 + robot_half_width_ * 2.0);
+  const bool corridor_fits_turn =
+    corridor_width >= (min_turning_radius_ * 2.0 + robot_half_width_ * 2.0);
+  // re reta so quando ha espaco atras e o corredor comporta a curva depois
   if (available_rear >= 0.25 && corridor_fits_turn) {
     return ManeuverType::SIMPLE_BACKUP;
   }
-
-  // Corredor estreito mas tem algum espaço → tenta 3 pontos
-  if (available_rear >= 0.15) {
+  // manobra de N pontos se houver ao menos 5 cm uteis em algum sentido
+  if (std::max(available_rear, available_front) >= 0.05) {
     return ManeuverType::THREE_POINT;
   }
-
   return ManeuverType::IMPOSSIBLE;
 }
 
@@ -357,6 +380,26 @@ double AckermannRecovery::computeSafeBackupDistance(const ScanZones & zones)
 // ─────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────
+// v2: distancia percorrida no passo atual, medida pelo TF (odom -> base)
+void AckermannRecovery::resetStep()
+{
+  if (auto n = node_.lock()) { step_t0_ = n->now().seconds(); }
+  have_step_start_ = nav2_util::getCurrentPose(
+    step_start_, *tf_, local_frame_, robot_base_frame_, transform_tolerance_);
+}
+
+double AckermannRecovery::stepDistance(double fallback_increment)
+{
+  geometry_msgs::msg::PoseStamped now;
+  if (have_step_start_ && nav2_util::getCurrentPose(
+      now, *tf_, local_frame_, robot_base_frame_, transform_tolerance_))
+  {
+    return std::hypot(now.pose.position.x - step_start_.pose.position.x,
+                      now.pose.position.y - step_start_.pose.position.y);
+  }
+  return traveled_dist_ + fallback_increment;
+}
+
 void AckermannRecovery::scanCallback(
   const sensor_msgs::msg::LaserScan::SharedPtr msg)
 {
