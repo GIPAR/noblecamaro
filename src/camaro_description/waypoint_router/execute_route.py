@@ -25,7 +25,7 @@ from geometry_msgs.msg import PoseStamped
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 from tf_transformations import quaternion_from_euler
 
-from route_generator import generate_routes
+from route_generator import build_route_for_order, generate_routes
 
 
 def make_pose(navigator, xyyaw):
@@ -55,7 +55,13 @@ def find_route(routes, route_id=None, order=None):
         for r in routes:
             if r["order"] == order:
                 return r
-        return None
+        # fallback: monta a rota na hora para qualquer subconjunto válido
+        # (ex: ["A"], ["A", "C"]). Assim --order nunca depende da lista
+        # pré-gerada nem do evaluate ter rodado antes.
+        try:
+            return build_route_for_order(order)
+        except ValueError:
+            return None
     return None
 
 
@@ -79,6 +85,10 @@ def main():
 
     if route is None:
         print("Rota não encontrada. Confira o ID (ex: R05) ou a ordem das salas (ex: A C).")
+        print("Salas válidas: A, B, C, D. Exemplos que funcionam sem pré-requisito:")
+        print("  python3 execute_route.py --order A")
+        print("  python3 execute_route.py --order A C")
+        print("  python3 execute_route.py --id R05")
         sys.exit(1)
 
     print(f"Executando {route['id']}: base -> {' -> '.join(route['order'])} -> base")

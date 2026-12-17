@@ -1,3 +1,7 @@
+# NOTA: este arquivo NÃO é carregado por nenhum launch (gazebo.launch.py usa o
+# plugin nativo gz-sim-ackermann-steering-system, ver urdf/camaro.gazebo).
+# Mantido como referência caso migrem para gz_ros2_control no futuro.
+# Geometria casada com o URDF/Gazebo: wheelbase 0.71, raio 0.11, track 0.46.
 controller_manager:
   ros__parameters:
     update_rate: 50  # Hz - frequência de atualização dos controllers
@@ -12,13 +16,16 @@ controller_manager:
 ackermann_steering_controller:
   ros__parameters:
 
-    # --- Juntas do robô ---
-    rear_wheel_names: ['rear_wheel_joint']       # roda traseira virtual (para odometria)
-    front_steer_name: 'front_steer_joint'        # junta de direção virtual
+    # --- Juntas do robô (nomes REAIS do URDF, ordem: right, left) ---
+    # Formato novo (Jazzy): traction/steering_joints_names
+    traction_joints_names: ['rear_right_wheel_joint', 'rear_left_wheel_joint']
+    steering_joints_names: ['front_right_wheel_steering_joint', 'front_left_wheel_steering_joint']
 
-    # --- Geometria do robô ---
-    wheelbase: 0.6          # distância entre eixo dianteiro e traseiro (metros)
-    wheel_radius: 0.1       # raio das rodas (metros)
+    # --- Geometria do robô (casada com URDF: 0.375-(-0.335)=0.71, raio 0.11) ---
+    wheelbase: 0.71           # distância entre eixo dianteiro e traseiro (metros)
+    traction_wheel_radius: 0.11  # raio das rodas (metros)
+    traction_wheel_track: 0.46   # bitola traseira (m, ±0.23)
+    steering_wheel_track: 0.46   # bitola dianteira (m, ±0.23)
 
     # --- Odometria ---
     odom_frame_id: odom           # frame de odometria
@@ -34,15 +41,15 @@ ackermann_steering_controller:
     linear:
       x:
         has_velocity_limits: true
-        max_velocity: 10.0        # velocidade máxima (m/s)
+        max_velocity: 2.0        # velocidade máxima (m/s, casa com Gazebo/teleop)
         has_acceleration_limits: true
-        max_acceleration: 2.0     # aceleração máxima (m/s²)
+        max_acceleration: 1.5    # aceleração máxima (m/s²)
 
     # --- Limites de velocidade angular ---
     angular:
       z:
         has_velocity_limits: true
-        max_velocity: 3.0         # velocidade angular máxima (rad/s)
+        max_velocity: 1.0        # wz_max_fisico = v*tan(0.6)/0.71 (v=1 -> ~0.96)
         has_acceleration_limits: true
         max_acceleration: 3.0     # aceleração angular máxima (rad/s²)
 

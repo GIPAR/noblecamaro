@@ -1,15 +1,23 @@
 #include "camaro_description/ackermann_recovery.hpp"
 #include <pluginlib/class_list_macros.hpp>
+#include <nav2_util/node_utils.hpp>
+#include <nav2_util/robot_utils.hpp>
+#include <nav2_costmap_2d/cost_values.hpp>
 
 namespace camaro_nav
 {
+
+namespace
+{
+constexpr double kSimStep = 0.05;  // passo da simulação de colisão (m)
+}
 
 AckermannRecovery::AckermannRecovery()
 : nav2_behaviors::TimedBehavior<BackUpAction>()
 {}
 
 // ─────────────────────────────────────────────────────────────
-// onConfigure: lê parâmetros e cria pub/sub
+// onConfigure: lê parâmetros
 // ─────────────────────────────────────────────────────────────
 void AckermannRecovery::onConfigure()
 {
@@ -18,362 +26,249 @@ void AckermannRecovery::onConfigure()
     throw std::runtime_error("AckermannRecovery: node expirou em onConfigure");
   }
 
-  // Declara parâmetros com defaults do Camaro
-  node->declare_parameter(behavior_name_ + ".wheelbase",           0.71);
-  node->declare_parameter(behavior_name_ + ".max_steering_angle",  0.6);
-  node->declare_parameter(behavior_name_ + ".robot_half_width",    0.23);
-  node->declare_parameter(behavior_name_ + ".robot_half_length",   0.30);
-  node->declare_parameter(behavior_name_ + ".backup_speed",        0.12);
-  node->declare_parameter(behavior_name_ + ".min_clearance_rear",  0.20);
-  node->declare_parameter(behavior_name_ + ".min_clearance_side",  0.15);
-  node->declare_parameter(behavior_name_ + ".three_point_speed",   0.08);
-  node->declare_parameter(behavior_name_ + ".max_maneuver_time",   30.0);
-  node->declare_parameter(behavior_name_ + ".scan_topic",          std::string("scan_filtered"));
-  node->declare_parameter(behavior_name_ + ".cmd_vel_topic",       std::string("cmd_vel_nav"));
+  const std::string p = behavior_name_ + ".";
+  nav2_util::declare_parameter_if_not_declared(node, p + "wheelbase", rclcpp::ParameterValue(0.71));
+  nav2_util::declare_parameter_if_not_declared(node, p + "max_steering_angle", rclcpp::ParameterValue(0.6));
+  nav2_util::declare_parameter_if_not_declared(node, p + "steering_usage", rclcpp::ParameterValue(0.9));
+  nav2_util::declare_parameter_if_not_declared(node, p + "backup_speed", rclcpp::ParameterValue(0.12));
+  nav2_util::declare_parameter_if_not_declared(node, p + "max_speed", rclcpp::ParameterValue(0.20));
+  nav2_util::declare_parameter_if_not_declared(node, p + "min_useful_dist", rclcpp::ParameterValue(0.15));
+  nav2_util::declare_parameter_if_not_declared(node, p + "simulate_ahead_time", rclcpp::ParameterValue(1.5));
+  nav2_util::declare_parameter_if_not_declared(node, p + "max_maneuver_time", rclcpp::ParameterValue(30.0));
 
-  wheelbase_          = node->get_parameter(behavior_name_ + ".wheelbase").as_double();
-  max_steering_angle_ = node->get_parameter(behavior_name_ + ".max_steering_angle").as_double();
-  robot_half_width_   = node->get_parameter(behavior_name_ + ".robot_half_width").as_double();
-  robot_half_length_  = node->get_parameter(behavior_name_ + ".robot_half_length").as_double();
-  backup_speed_       = node->get_parameter(behavior_name_ + ".backup_speed").as_double();
-  min_clearance_rear_ = node->get_parameter(behavior_name_ + ".min_clearance_rear").as_double();
-  min_clearance_side_ = node->get_parameter(behavior_name_ + ".min_clearance_side").as_double();
-  three_point_speed_  = node->get_parameter(behavior_name_ + ".three_point_speed").as_double();
-  max_maneuver_time_  = node->get_parameter(behavior_name_ + ".max_maneuver_time").as_double();
-  scan_topic_         = node->get_parameter(behavior_name_ + ".scan_topic").as_string();
-  cmd_vel_topic_      = node->get_parameter(behavior_name_ + ".cmd_vel_topic").as_string();
+  wheelbase_           = node->get_parameter(p + "wheelbase").as_double();
+  max_steering_angle_  = node->get_parameter(p + "max_steering_angle").as_double();
+  steering_usage_      = node->get_parameter(p + "steering_usage").as_double();
+  backup_speed_        = node->get_parameter(p + "backup_speed").as_double();
+  max_speed_           = node->get_parameter(p + "max_speed").as_double();
+  min_useful_dist_     = node->get_parameter(p + "min_useful_dist").as_double();
+  simulate_ahead_time_ = node->get_parameter(p + "simulate_ahead_time").as_double();
+  max_maneuver_time_   = node->get_parameter(p + "max_maneuver_time").as_double();
 
-  // Raio mínimo de curvatura real do Camaro
-  min_turning_radius_ = wheelbase_ / std::tan(max_steering_angle_);
+  // Curvatura máxima usada na manobra (1/R), com folga no esterço
+  max_curvature_ = std::tan(max_steering_angle_ * steering_usage_) / wheelbase_;
 
-  RCLCPP_INFO(node->get_logger(),
-    "AckermannRecovery configurado: wheelbase=%.2f raio_min=%.2f m",
-    wheelbase_, min_turning_radius_);
-
-  // Publisher cmd_vel
-  cmd_vel_pub_ = node->create_publisher<geometry_msgs::msg::Twist>(
-    cmd_vel_topic_, rclcpp::SystemDefaultsQoS());
-
-  // Subscriber scan
-  scan_sub_ = node->create_subscription<sensor_msgs::msg::LaserScan>(
-    scan_topic_, rclcpp::SensorDataQoS(),
-    std::bind(&AckermannRecovery::scanCallback, this, std::placeholders::_1));
-}
-
-void AckermannRecovery::onCleanup()
-{
-  cmd_vel_pub_.reset();
-  scan_sub_.reset();
-  latest_scan_.reset();
+  RCLCPP_INFO(logger_,
+    "AckermannRecovery configurado: wheelbase=%.2f raio_manobra=%.2f m",
+    wheelbase_, 1.0 / max_curvature_);
 }
 
 // ─────────────────────────────────────────────────────────────
-// onRun: chamado quando o Nav2 aciona o recovery
+// onRun: planeja a manobra no costmap local
+// (precisa retornar SUCCEEDED para o TimedBehavior seguir para o loop)
 // ─────────────────────────────────────────────────────────────
 nav2_behaviors::ResultStatus AckermannRecovery::onRun(
-  const std::shared_ptr<const BackUpGoal> /*goal*/)
+  const std::shared_ptr<const BackUpGoal> goal)
 {
-  if (!latest_scan_) {
-    RCLCPP_WARN(logger_, "AckermannRecovery: sem dados do LIDAR ainda");
-    return nav2_behaviors::ResultStatus{nav2_behaviors::Status::FAILED};
+  using nav2_behaviors::ResultStatus;
+  using nav2_behaviors::Status;
+
+  geometry_msgs::msg::Pose2D pose;
+  if (!getPose2D(pose)) {
+    RCLCPP_ERROR(logger_, "AckermannRecovery: sem TF %s -> %s",
+      local_frame_.c_str(), robot_base_frame_.c_str());
+    return ResultStatus{Status::FAILED, BackUpResult::TF_ERROR};
   }
 
-  // Analisa o scan atual
-  auto zones = analyzeScan(*latest_scan_);
+  const double target = std::abs(goal->target.x) > 1e-3 ? std::abs(goal->target.x) : 0.5;
+  speed_ = std::abs(goal->speed) > 1e-3 ? std::abs(goal->speed) : backup_speed_;
+  speed_ = std::min(speed_, max_speed_);
 
-  RCLCPP_INFO(logger_,
-    "Zonas LIDAR — frente: %.2f  trás: %.2f  esq: %.2f  dir: %.2f",
-    zones.front_min, zones.rear_min, zones.left_min, zones.right_min);
+  // ── Candidata 1: ré reta ──
+  const double d_straight = freeDistance(pose, -1, 0.0, target);
+  const double score_straight =
+    d_straight - 0.5 * poseCost(propagate(pose, -1, 0.0, d_straight)) / 254.0;
 
-  // Decide qual manobra executar
-  current_maneuver_ = decideManuever(zones);
+  plan_.clear();
+  double best_score = -1.0;
 
-  if (current_maneuver_ == ManeuverType::IMPOSSIBLE) {
-    RCLCPP_ERROR(logger_, "AckermannRecovery: sem espaço para manobra!");
-    return nav2_behaviors::ResultStatus{nav2_behaviors::Status::FAILED};
+  if (d_straight >= 0.9 * target) {
+    // Coube a distância pedida: ré reta é a manobra mais previsível
+    plan_ = {{-1, 0.0, d_straight}};
+    best_score = score_straight;
+  } else {
+    if (d_straight >= min_useful_dist_) {
+      plan_ = {{-1, 0.0, d_straight}};
+      best_score = score_straight;
+    }
+    // ── Candidatas 2 e 3: 3 pontos (ré esterçando + avanço com esterço oposto) ──
+    for (int side : {1, -1}) {
+      const double k = side * max_curvature_;
+      const double d_rev = freeDistance(pose, -1, k, target);
+      if (d_rev < min_useful_dist_) {
+        continue;
+      }
+      const auto after_rev = propagate(pose, -1, k, d_rev);
+      const double d_fwd = freeDistance(after_rev, +1, -k, d_rev);
+      const auto end_pose = propagate(after_rev, +1, -k, d_fwd);
+      // Avançar pouco não ajuda — só inclui o passo 2 se for útil
+      const bool use_fwd = d_fwd >= min_useful_dist_;
+      const double score = d_rev + (use_fwd ? 0.5 * d_fwd : 0.0) -
+        0.5 * poseCost(use_fwd ? end_pose : after_rev) / 254.0;
+      if (score > best_score) {
+        best_score = score;
+        plan_ = {{-1, k, d_rev}};
+        if (use_fwd) {
+          plan_.push_back({+1, -k, d_fwd});
+        }
+      }
+    }
   }
 
-  // Calcula distância segura de ré
-  safe_backup_dist_ = computeSafeBackupDistance(zones);
+  if (plan_.empty()) {
+    RCLCPP_ERROR(logger_, "AckermannRecovery: sem espaço livre para manobrar");
+    return ResultStatus{Status::FAILED, BackUpResult::COLLISION_AHEAD};
+  }
 
-  // Decide lado do esterço pelo maior espaço lateral
-  steer_direction_ = (zones.left_min >= zones.right_min) ? 1 : -1;
+  segment_idx_ = 0;
+  segment_traveled_ = 0.0;
+  total_traveled_ = 0.0;
+  last_pose_ = pose;
+  maneuver_start_time_ = clock_->now();
 
-  // Reinicia estado
-  traveled_dist_      = 0.0;
-  three_point_step_   = ThreePointStep::REVERSE_WITH_STEER;
-  maneuver_start_time_ = node_.lock()->now();
+  for (size_t i = 0; i < plan_.size(); ++i) {
+    RCLCPP_INFO(logger_, "Manobra passo %zu: %s %s %.2f m", i + 1,
+      plan_[i].direction > 0 ? "FRENTE" : "RÉ",
+      plan_[i].curvature > 0 ? "esq" : (plan_[i].curvature < 0 ? "dir" : "reto"),
+      plan_[i].distance);
+  }
 
-  RCLCPP_INFO(logger_,
-    "Manobra: %s | dist_ré: %.2f m | esterço: %s",
-    current_maneuver_ == ManeuverType::SIMPLE_BACKUP ? "RÉ SIMPLES" : "3 PONTOS",
-    safe_backup_dist_,
-    steer_direction_ > 0 ? "ESQUERDA" : "DIREITA");
-
-  return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
+  return ResultStatus{Status::SUCCEEDED, BackUpResult::NONE};
 }
 
 // ─────────────────────────────────────────────────────────────
-// onCycleUpdate: executado a cada ciclo do behavior_server
+// onCycleUpdate: executa o plano em malha fechada pela odometria
 // ─────────────────────────────────────────────────────────────
 nav2_behaviors::ResultStatus AckermannRecovery::onCycleUpdate()
 {
-  auto node = node_.lock();
+  using nav2_behaviors::ResultStatus;
+  using nav2_behaviors::Status;
 
-  // Verifica timeout geral
-  double elapsed = (node->now() - maneuver_start_time_).seconds();
+  const double elapsed = (clock_->now() - maneuver_start_time_).seconds();
   if (elapsed > max_maneuver_time_) {
     RCLCPP_WARN(logger_, "AckermannRecovery: timeout após %.1f s", elapsed);
     stopRobot();
-    return nav2_behaviors::ResultStatus{nav2_behaviors::Status::FAILED};
+    return ResultStatus{Status::FAILED, BackUpResult::TIMEOUT};
   }
 
-  switch (current_maneuver_) {
-    case ManeuverType::SIMPLE_BACKUP:
-      return executeSimpleBackup();
-    case ManeuverType::THREE_POINT:
-      return executeThreePoint();
-    default:
-      return nav2_behaviors::ResultStatus{nav2_behaviors::Status::FAILED};
-  }
-}
-
-// ─────────────────────────────────────────────────────────────
-// executeSimpleBackup: ré reta com distância calculada
-// ─────────────────────────────────────────────────────────────
-nav2_behaviors::ResultStatus AckermannRecovery::executeSimpleBackup()
-{
-  if (!latest_scan_) {
+  geometry_msgs::msg::Pose2D pose;
+  if (!getPose2D(pose)) {
     stopRobot();
-    return nav2_behaviors::ResultStatus{nav2_behaviors::Status::FAILED};
+    return ResultStatus{Status::FAILED, BackUpResult::TF_ERROR};
   }
 
-  auto zones = analyzeScan(*latest_scan_);
+  const double step = std::hypot(pose.x - last_pose_.x, pose.y - last_pose_.y);
+  segment_traveled_ += step;
+  total_traveled_ += step;
+  last_pose_ = pose;
 
-  // Para se detectar obstáculo atrás muito perto
-  if (zones.rear_min < min_clearance_rear_) {
-    RCLCPP_INFO(logger_, "Ré simples: parou por obstáculo traseiro (%.2f m)", zones.rear_min);
+  auto feedback = std::make_shared<BackUpAction::Feedback>();
+  feedback->distance_traveled = static_cast<float>(total_traveled_);
+  action_server_->publish_feedback(feedback);
+
+  const Segment & seg = plan_[segment_idx_];
+  const double remaining = seg.distance - segment_traveled_;
+
+  // Checa colisão no trecho logo à frente do movimento
+  bool blocked = false;
+  if (remaining > 0.0) {
+    const double horizon = std::min(remaining, speed_ * simulate_ahead_time_);
+    blocked = freeDistance(pose, seg.direction, seg.curvature, horizon) + 1e-3 < horizon;
+  }
+
+  if (remaining <= 0.0 || blocked) {
+    if (blocked) {
+      RCLCPP_INFO(logger_, "Passo %zu interrompido: obstáculo no costmap", segment_idx_ + 1);
+    }
     stopRobot();
-    return nav2_behaviors::ResultStatus{nav2_behaviors::Status::SUCCEEDED};
-  }
-
-  // Para se atingiu a distância planejada
-  if (traveled_dist_ >= safe_backup_dist_) {
-    stopRobot();
-    return nav2_behaviors::ResultStatus{nav2_behaviors::Status::SUCCEEDED};
-  }
-
-  // Publica ré reta
-  publishCmdVel(-backup_speed_, 0.0);
-
-  // Estimativa de distância percorrida por integração temporal
-  // (ciclo do behavior_server ~ 0.1s com cycle_frequency=10Hz)
-  traveled_dist_ += backup_speed_ * 0.1;
-
-  return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
-}
-
-// ─────────────────────────────────────────────────────────────
-// executeThreePoint: manobra de 3 pontos Ackermann
-//
-// Passo 1: Ré com esterço máximo no lado com mais espaço
-// Passo 2: Avança com esterço oposto (abre o ângulo)
-// Passo 3: Ré reta curta para centralizar
-// ─────────────────────────────────────────────────────────────
-nav2_behaviors::ResultStatus AckermannRecovery::executeThreePoint()
-{
-  if (!latest_scan_) {
-    stopRobot();
-    return nav2_behaviors::ResultStatus{nav2_behaviors::Status::FAILED};
-  }
-
-  auto zones = analyzeScan(*latest_scan_);
-
-  // Angular do esterço máximo em cada passo
-  // Para Ackermann: angular_z = linear_x / turning_radius
-  double angular_max = three_point_speed_ / min_turning_radius_;
-
-  switch (three_point_step_)
-  {
-    // ── Passo 1: Ré com esterço ──
-    case ThreePointStep::REVERSE_WITH_STEER:
-    {
-      // Para se bater atrás
-      if (zones.rear_min < min_clearance_rear_) {
-        RCLCPP_INFO(logger_, "3-pontos passo 1: parou por traseira (%.2f m)", zones.rear_min);
-        stopRobot();
-        three_point_step_ = ThreePointStep::FORWARD_WITH_STEER;
-        traveled_dist_ = 0.0;
-        return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
+    ++segment_idx_;
+    segment_traveled_ = 0.0;
+    if (segment_idx_ >= plan_.size()) {
+      if (total_traveled_ >= min_useful_dist_) {
+        RCLCPP_INFO(logger_, "Manobra concluída (%.2f m)", total_traveled_);
+        return ResultStatus{Status::SUCCEEDED, BackUpResult::NONE};
       }
-
-      if (traveled_dist_ >= safe_backup_dist_) {
-        stopRobot();
-        three_point_step_ = ThreePointStep::FORWARD_WITH_STEER;
-        traveled_dist_ = 0.0;
-        return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
-      }
-
-      // Ré com esterço no lado com mais espaço
-      publishCmdVel(-three_point_speed_, -steer_direction_ * angular_max);
-      traveled_dist_ += three_point_speed_ * 0.1;
-      return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
+      return ResultStatus{Status::FAILED, BackUpResult::COLLISION_AHEAD};
     }
-
-    // ── Passo 2: Avança com esterço oposto ──
-    case ThreePointStep::FORWARD_WITH_STEER:
-    {
-      // Para se bater na frente
-      if (zones.front_min < (robot_half_length_ + min_clearance_rear_)) {
-        RCLCPP_INFO(logger_, "3-pontos passo 2: parou por frontal (%.2f m)", zones.front_min);
-        stopRobot();
-        three_point_step_ = ThreePointStep::REVERSE_STRAIGHT;
-        traveled_dist_ = 0.0;
-        return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
-      }
-
-      if (traveled_dist_ >= safe_backup_dist_ * 0.5) {
-        stopRobot();
-        three_point_step_ = ThreePointStep::REVERSE_STRAIGHT;
-        traveled_dist_ = 0.0;
-        return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
-      }
-
-      // Avança com esterço oposto
-      publishCmdVel(three_point_speed_, steer_direction_ * angular_max);
-      traveled_dist_ += three_point_speed_ * 0.1;
-      return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
-    }
-
-    // ── Passo 3: Ré reta final ──
-    case ThreePointStep::REVERSE_STRAIGHT:
-    {
-      if (zones.rear_min < min_clearance_rear_ ||
-          traveled_dist_ >= safe_backup_dist_ * 0.3)
-      {
-        stopRobot();
-        three_point_step_ = ThreePointStep::DONE;
-        return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
-      }
-
-      publishCmdVel(-three_point_speed_, 0.0);
-      traveled_dist_ += three_point_speed_ * 0.1;
-      return nav2_behaviors::ResultStatus{nav2_behaviors::Status::RUNNING};
-    }
-
-    case ThreePointStep::DONE:
-      RCLCPP_INFO(logger_, "Manobra de 3 pontos concluída!");
-      return nav2_behaviors::ResultStatus{nav2_behaviors::Status::SUCCEEDED};
-
-    default:
-      return nav2_behaviors::ResultStatus{nav2_behaviors::Status::FAILED};
-  }
-}
-
-// ─────────────────────────────────────────────────────────────
-// analyzeScan: divide o LIDAR em 4 zonas e retorna distância mín
-// ─────────────────────────────────────────────────────────────
-AckermannRecovery::ScanZones AckermannRecovery::analyzeScan(
-  const sensor_msgs::msg::LaserScan & scan)
-{
-  ScanZones zones{10.0, 10.0, 10.0, 10.0};
-
-  int num_ranges = static_cast<int>(scan.ranges.size());
-  if (num_ranges == 0) return zones;
-
-  float angle = scan.angle_min;
-  float step  = scan.angle_increment;
-
-  for (int i = 0; i < num_ranges; ++i, angle += step) {
-    float r = scan.ranges[i];
-    if (!std::isfinite(r) || r < scan.range_min || r > scan.range_max) {
-      continue;
-    }
-
-    double deg = std::fmod(angle * 180.0 / M_PI + 360.0, 360.0);
-
-    // Frente: 0° ± 40°  ou  320°–360°
-    if (deg <= 40.0 || deg >= 320.0) {
-      zones.front_min = std::min(zones.front_min, static_cast<double>(r));
-    }
-    // Esquerda: 50°–130°
-    else if (deg >= 50.0 && deg <= 130.0) {
-      zones.left_min = std::min(zones.left_min, static_cast<double>(r));
-    }
-    // Trás: 140°–220°
-    else if (deg >= 140.0 && deg <= 220.0) {
-      zones.rear_min = std::min(zones.rear_min, static_cast<double>(r));
-    }
-    // Direita: 230°–310°
-    else if (deg >= 230.0 && deg <= 310.0) {
-      zones.right_min = std::min(zones.right_min, static_cast<double>(r));
-    }
+    return ResultStatus{Status::RUNNING, BackUpResult::NONE};
   }
 
-  return zones;
-}
-
-// ─────────────────────────────────────────────────────────────
-// decideManuever: escolhe a estratégia baseado nas zonas
-// ─────────────────────────────────────────────────────────────
-AckermannRecovery::ManeuverType AckermannRecovery::decideManuever(
-  const ScanZones & zones)
-{
-  double available_rear = zones.rear_min - min_clearance_rear_;
-  double corridor_width = zones.left_min + zones.right_min;
-
-  // Sem espaço nenhum atrás
-  if (available_rear <= 0.0) {
-    return ManeuverType::IMPOSSIBLE;
-  }
-
-  // Espaço atrás suficiente E corredor largo o suficiente pro raio mínimo
-  // → ré simples
-  bool corridor_fits_turn = corridor_width >= (min_turning_radius_ * 2.0 + robot_half_width_ * 2.0);
-  if (available_rear >= 0.25 && corridor_fits_turn) {
-    return ManeuverType::SIMPLE_BACKUP;
-  }
-
-  // Corredor estreito mas tem algum espaço → tenta 3 pontos
-  if (available_rear >= 0.15) {
-    return ManeuverType::THREE_POINT;
-  }
-
-  return ManeuverType::IMPOSSIBLE;
-}
-
-// ─────────────────────────────────────────────────────────────
-// computeSafeBackupDistance: calcula distância de ré com margem
-// ─────────────────────────────────────────────────────────────
-double AckermannRecovery::computeSafeBackupDistance(const ScanZones & zones)
-{
-  double available = zones.rear_min - min_clearance_rear_;
-  // Usa 70% do espaço disponível como margem de segurança
-  double safe = available * 0.70;
-  // Limita entre 0.10m e 0.60m
-  return std::clamp(safe, 0.10, 0.60);
+  publishCmd(seg.direction, seg.curvature);
+  return ResultStatus{Status::RUNNING, BackUpResult::NONE};
 }
 
 // ─────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────
-void AckermannRecovery::scanCallback(
-  const sensor_msgs::msg::LaserScan::SharedPtr msg)
+bool AckermannRecovery::getPose2D(geometry_msgs::msg::Pose2D & pose)
 {
-  latest_scan_ = msg;
+  geometry_msgs::msg::PoseStamped current;
+  if (!nav2_util::getCurrentPose(
+      current, *tf_, local_frame_, robot_base_frame_, transform_tolerance_))
+  {
+    return false;
+  }
+  pose.x = current.pose.position.x;
+  pose.y = current.pose.position.y;
+  pose.theta = tf2::getYaw(current.pose.orientation);
+  return true;
 }
 
-void AckermannRecovery::publishCmdVel(double linear_x, double angular_z)
+geometry_msgs::msg::Pose2D AckermannRecovery::propagate(
+  const geometry_msgs::msg::Pose2D & start, int direction,
+  double curvature, double distance)
 {
-  geometry_msgs::msg::Twist cmd;
-  cmd.linear.x  = linear_x;
-  cmd.angular.z = angular_z;
-  cmd_vel_pub_->publish(cmd);
+  // Integração em passos curtos (modelo bicicleta, referência no base_link)
+  geometry_msgs::msg::Pose2D p = start;
+  double done = 0.0;
+  while (done < distance) {
+    const double ds = std::min(kSimStep, distance - done) * direction;
+    p.x += ds * std::cos(p.theta);
+    p.y += ds * std::sin(p.theta);
+    p.theta += ds * curvature;
+    done += std::abs(ds);
+  }
+  return p;
 }
 
-void AckermannRecovery::stopRobot()
+double AckermannRecovery::freeDistance(
+  const geometry_msgs::msg::Pose2D & start, int direction,
+  double curvature, double max_dist)
 {
-  publishCmdVel(0.0, 0.0);
+  geometry_msgs::msg::Pose2D p = start;
+  double done = 0.0;
+  bool fetch = true;
+  while (done < max_dist) {
+    const double step = std::min(kSimStep, max_dist - done);
+    const auto next = propagate(p, direction, curvature, step);
+    if (!local_collision_checker_->isCollisionFree(next, fetch)) {
+      break;
+    }
+    fetch = false;
+    p = next;
+    done += step;
+  }
+  return done;
+}
+
+double AckermannRecovery::poseCost(const geometry_msgs::msg::Pose2D & pose)
+{
+  try {
+    return local_collision_checker_->scorePose(pose, false);
+  } catch (const std::exception &) {
+    return static_cast<double>(nav2_costmap_2d::NO_INFORMATION);
+  }
+}
+
+void AckermannRecovery::publishCmd(int direction, double curvature)
+{
+  // Ackermann: yaw_rate = v * curvatura (o plugin do Gazebo converte em esterço)
+  auto cmd = std::make_unique<geometry_msgs::msg::TwistStamped>();
+  cmd->header.frame_id = robot_base_frame_;
+  cmd->header.stamp = clock_->now();
+  cmd->twist.linear.x = direction * speed_;
+  cmd->twist.angular.z = direction * speed_ * curvature;
+  vel_pub_->publish(std::move(cmd));
 }
 
 }  // namespace camaro_nav

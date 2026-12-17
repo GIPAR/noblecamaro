@@ -2,8 +2,8 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
-#include <geometry_msgs/msg/twist.hpp>
-#include <sensor_msgs/msg/laser_scan.hpp>
+#include <geometry_msgs/msg/pose2_d.hpp>
+#include <geometry_msgs/msg/twist_stamped.hpp>
 #include <nav2_behaviors/timed_behavior.hpp>
 #include <nav2_msgs/action/back_up.hpp>
 #include <cmath>
@@ -17,39 +17,40 @@ namespace camaro_nav
 /**
  * AckermannRecovery
  *
- * Plugin de recovery behavior pro Nav2 que substitui o BackUp padrão.
- * Em vez de ré fixa, ele:
+ * Plugin de recovery behavior pro Nav2 que substitui o BackUp padrão
+ * (registrado no behavior_server com a chave "backup", então o nó
+ * <BackUp> da BT chama este plugin).
  *
- *  1. Lê o /scan_filtered dividido em 4 zonas (frente, trás, esq, dir)
- *  2. Calcula o espaço livre atrás com margem de segurança
- *  3. Decide a manobra:
- *     - Espaço atrás suficiente → ré simples com distância calculada
- *     - Corredor estreito       → sequência de "3 pontos" Ackermann
- *                                 (ré com esterço + avança com esterço oposto)
- *  4. Publica cmd_vel_nav em malha fechada até completar a manobra
- *     ou atingir timeout
+ * Em vez de olhar o LiDAR cru (que fica na FRENTE do carro, a 6 cm do chão,
+ * e quase não enxerga atrás por causa das rodas), ele usa o costmap local
+ * — que já junta LiDAR + câmera de profundidade e "lembra" o que ficou para
+ * trás — junto com o footprint real do robô:
  *
- * Parâmetros Nav2 (behavior_server/ros__parameters), sob o namespace do
- * próprio plugin (behavior_name_, ou seja, a chave usada em behavior_plugins —
- * ex.: "backup"):
- *   <behavior_name>:
- *     wheelbase            = 0.71
- *     max_steering_angle   = 0.6
- *     robot_half_width     = 0.23
- *     robot_half_length    = 0.30
- *     backup_speed         = 0.12   (m/s, positivo — invertido internamente)
- *     min_clearance_rear   = 0.20   (m — margem mínima atrás)
- *     min_clearance_side   = 0.15   (m — margem mínima lateral)
- *     three_point_speed    = 0.08   (m/s durante manobra de 3 pontos)
- *     max_maneuver_time    = 30.0   (s — timeout total)
- *     scan_topic           = "scan_filtered"
- *     cmd_vel_topic        = "cmd_vel_nav"
+ *  1. Simula, no costmap local, três candidatas com a cinemática Ackermann:
+ *       - ré reta
+ *       - ré esterçando à esquerda  + avanço esterçando à direita (3 pontos)
+ *       - ré esterçando à direita   + avanço esterçando à esquerda (3 pontos)
+ *  2. Escolhe a que anda mais e termina mais longe de obstáculos
+ *     (ré reta é preferida se couber a distância pedida pela BT).
+ *  3. Executa em malha fechada pela odometria (TF odom -> base_link),
+ *     checando colisão à frente do movimento a cada ciclo.
+ *
+ * Parâmetros (behavior_server/ros__parameters/<nome_do_plugin>.*):
+ *   wheelbase            = 0.71   (m)
+ *   max_steering_angle   = 0.6    (rad, limite físico)
+ *   steering_usage       = 0.9    (fração do esterço máx usada na manobra)
+ *   backup_speed         = 0.12   (m/s — usado se a BT não mandar speed)
+ *   max_speed            = 0.20   (m/s — teto de segurança)
+ *   min_useful_dist      = 0.15   (m — abaixo disso a manobra não vale)
+ *   simulate_ahead_time  = 1.5    (s — horizonte da checagem em execução)
+ *   max_maneuver_time    = 30.0   (s — timeout total)
  */
 class AckermannRecovery : public nav2_behaviors::TimedBehavior<nav2_msgs::action::BackUp>
 {
 public:
   using BackUpAction = nav2_msgs::action::BackUp;
   using BackUpGoal   = BackUpAction::Goal;
+  using BackUpResult = BackUpAction::Result;
 
   AckermannRecovery();
   ~AckermannRecovery() override = default;
@@ -58,82 +59,58 @@ public:
   nav2_behaviors::ResultStatus onRun(const std::shared_ptr<const BackUpGoal> goal) override;
   nav2_behaviors::ResultStatus onCycleUpdate() override;
   void onConfigure() override;
-  void onCleanup() override;
 
-  // Interface nav2_core::Behavior — diz qual camada do costmap este
-  // recovery precisa. Não usamos o costmap diretamente (usamos o LIDAR
-  // crudo), então pedimos a camada mais simples possível.
+  // Usa o costmap local (via collision checker) para validar as manobras
   nav2_core::CostmapInfoType getResourceInfo() override
   {
-    return nav2_core::CostmapInfoType::NONE;
+    return nav2_core::CostmapInfoType::LOCAL;
   }
 
 private:
-  // ── Estrutura de leitura do LIDAR ──
-  struct ScanZones {
-    double front_min;   // distância mínima na frente (0° ± 30°)
-    double rear_min;    // distância mínima atrás (180° ± 30°)
-    double left_min;    // distância mínima esquerda (90° ± 45°)
-    double right_min;   // distância mínima direita (270° ± 45°)
+  // Um trecho da manobra: sentido (+1 frente / -1 ré), curvatura
+  // (1/R, positiva = curva à esquerda) e distância a percorrer (m)
+  struct Segment {
+    int direction;
+    double curvature;
+    double distance;
   };
 
-  // ── Tipos de manobra ──
-  enum class ManeuverType {
-    SIMPLE_BACKUP,    // ré simples com distância calculada
-    THREE_POINT,      // manobra de 3 pontos Ackermann
-    IMPOSSIBLE        // sem saída — falha o recovery
-  };
+  bool getPose2D(geometry_msgs::msg::Pose2D & pose);
 
-  // ── Etapas da manobra de 3 pontos ──
-  enum class ThreePointStep {
-    REVERSE_WITH_STEER,   // ré com esterço máximo
-    FORWARD_WITH_STEER,   // avança com esterço oposto
-    REVERSE_STRAIGHT,     // ré reta final (abre espaço)
-    DONE
-  };
+  // Integra a cinemática Ackermann por `distance` metros (sinal pelo sentido)
+  static geometry_msgs::msg::Pose2D propagate(
+    const geometry_msgs::msg::Pose2D & start, int direction,
+    double curvature, double distance);
 
-  // Leitura e análise do LIDAR
-  ScanZones analyzeScan(const sensor_msgs::msg::LaserScan & scan);
-  void scanCallback(const sensor_msgs::msg::LaserScan::SharedPtr msg);
+  // Maior distância livre (até max_dist) andando com (direction, curvature)
+  double freeDistance(
+    const geometry_msgs::msg::Pose2D & start, int direction,
+    double curvature, double max_dist);
 
-  // Decisão de manobra
-  ManeuverType decideManuever(const ScanZones & zones);
-  double computeSafeBackupDistance(const ScanZones & zones);
+  // Custo do costmap na pose (0..254); 255 se fora do mapa/erro
+  double poseCost(const geometry_msgs::msg::Pose2D & pose);
 
-  // Execução
-  nav2_behaviors::ResultStatus executeSimpleBackup();
-  nav2_behaviors::ResultStatus executeThreePoint();
-  void publishCmdVel(double linear_x, double angular_z);
-  void stopRobot();
+  void publishCmd(int direction, double curvature);
 
-  // Publicação / Subscription
-  rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_pub_;
-  rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scan_sub_;
-
-  // Estado da manobra
-  sensor_msgs::msg::LaserScan::SharedPtr latest_scan_;
-  ManeuverType current_maneuver_{ManeuverType::SIMPLE_BACKUP};
-  ThreePointStep three_point_step_{ThreePointStep::REVERSE_WITH_STEER};
-  double safe_backup_dist_{0.0};
-  double traveled_dist_{0.0};
+  // Plano e estado da manobra
+  std::vector<Segment> plan_;
+  size_t segment_idx_{0};
+  double segment_traveled_{0.0};
+  double total_traveled_{0.0};
+  double speed_{0.12};
+  geometry_msgs::msg::Pose2D last_pose_;
   rclcpp::Time maneuver_start_time_;
-  int steer_direction_{1};   // +1 esquerda, -1 direita
 
   // Parâmetros
-  double wheelbase_;
-  double max_steering_angle_;
-  double robot_half_width_;
-  double robot_half_length_;
-  double backup_speed_;
-  double min_clearance_rear_;
-  double min_clearance_side_;
-  double three_point_speed_;
-  double max_maneuver_time_;
-  std::string scan_topic_;
-  std::string cmd_vel_topic_;
-
-  // Raio mínimo de curvatura calculado no configure
-  double min_turning_radius_;
+  double wheelbase_{0.71};
+  double max_steering_angle_{0.6};
+  double steering_usage_{0.9};
+  double backup_speed_{0.12};
+  double max_speed_{0.20};
+  double min_useful_dist_{0.15};
+  double simulate_ahead_time_{1.5};
+  double max_maneuver_time_{30.0};
+  double max_curvature_{0.0};
 };
 
 }  // namespace camaro_nav

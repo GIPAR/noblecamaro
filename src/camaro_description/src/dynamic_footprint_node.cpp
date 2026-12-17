@@ -8,9 +8,10 @@ DynamicFootprintNode::DynamicFootprintNode(const rclcpp::NodeOptions & options)
 {
   // ── Declara e lê parâmetros ──
   this->declare_parameter("wheelbase",          0.71);
-  this->declare_parameter("half_width",         0.23);
-  this->declare_parameter("half_length_front",  0.30);
-  this->declare_parameter("half_length_rear",   0.30);
+  this->declare_parameter("half_width",         0.33);
+  this->declare_parameter("half_length_front",  0.60);
+  this->declare_parameter("half_length_rear",   0.60);
+  this->declare_parameter("rear_axle_offset",   0.335);
   this->declare_parameter("safety_margin",      0.05);
   this->declare_parameter("max_steering_angle", 0.6);
   this->declare_parameter("publish_rate_hz",    10.0);
@@ -21,6 +22,7 @@ DynamicFootprintNode::DynamicFootprintNode(const rclcpp::NodeOptions & options)
   half_width_         = this->get_parameter("half_width").as_double();
   half_length_front_  = this->get_parameter("half_length_front").as_double();
   half_length_rear_   = this->get_parameter("half_length_rear").as_double();
+  rear_axle_offset_   = this->get_parameter("rear_axle_offset").as_double();
   safety_margin_      = this->get_parameter("safety_margin").as_double();
   max_steering_angle_ = this->get_parameter("max_steering_angle").as_double();
   publish_rate_hz_    = this->get_parameter("publish_rate_hz").as_double();
@@ -39,10 +41,16 @@ DynamicFootprintNode::DynamicFootprintNode(const rclcpp::NodeOptions & options)
   // ── Publishers: footprint dinâmico (nav2_costmap_2d assina geometry_msgs/Polygon
   //    no tópico relativo "footprint" dentro de cada namespace de costmap) ──
   auto footprint_qos = rclcpp::QoS(10).transient_local();
-  local_footprint_pub_ = this->create_publisher<geometry_msgs::msg::Polygon>(
-    local_footprint_topic_, footprint_qos);
-  global_footprint_pub_ = this->create_publisher<geometry_msgs::msg::Polygon>(
-    global_footprint_topic_, footprint_qos);
+  // Tópico vazio desativa a publicação naquele costmap (recomendado deixar o
+  // global com footprint fixo: o planejador não lida bem com footprint mudando)
+  if (!local_footprint_topic_.empty()) {
+    local_footprint_pub_ = this->create_publisher<geometry_msgs::msg::Polygon>(
+      local_footprint_topic_, footprint_qos);
+  }
+  if (!global_footprint_topic_.empty()) {
+    global_footprint_pub_ = this->create_publisher<geometry_msgs::msg::Polygon>(
+      global_footprint_topic_, footprint_qos);
+  }
 
   RCLCPP_INFO(get_logger(), "DynamicFootprint publicando em: %s, %s",
     local_footprint_topic_.c_str(), global_footprint_topic_.c_str());
@@ -94,9 +102,23 @@ void DynamicFootprintNode::jointStateCallback(
 // ─────────────────────────────────────────────────────────────
 void DynamicFootprintNode::timerCallback()
 {
+  // Só republica quando o esterço mudou de verdade: cada footprint novo faz
+  // o costmap recalcular a inflação, então publicar a 10 Hz sem mudança
+  // deixava os custos "piscando" e gastava CPU à toa.
+  if (has_published_ &&
+    std::abs(current_steering_angle_ - last_published_angle_) < kRepublishThreshold)
+  {
+    return;
+  }
   auto polygon = computeFootprint(current_steering_angle_);
-  local_footprint_pub_->publish(polygon);
-  global_footprint_pub_->publish(polygon);
+  if (local_footprint_pub_) {
+    local_footprint_pub_->publish(polygon);
+  }
+  if (global_footprint_pub_) {
+    global_footprint_pub_->publish(polygon);
+  }
+  last_published_angle_ = current_steering_angle_;
+  has_published_ = true;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -104,9 +126,8 @@ void DynamicFootprintNode::timerCallback()
 //
 // Lógica:
 //   - Sem esterço: retângulo simples do chassi + safety_margin
-//   - Com esterço: expande a quina dianteira externa lateralmente
-//     pelo overhang calculado geometricamente pelo arco Ackermann
-//     e expande a quina traseira interna (efeito "tail swing")
+//   - Com esterço: expande as quinas do lado EXTERNO da curva
+//     (dianteira e traseira) pelo excedente calculado no arco Ackermann
 // ─────────────────────────────────────────────────────────────
 geometry_msgs::msg::Polygon DynamicFootprintNode::computeFootprint(
   double steering_angle)
@@ -118,84 +139,59 @@ geometry_msgs::msg::Polygon DynamicFootprintNode::computeFootprint(
   const double rear   = -(half_length_rear_ + margin);
   const double width  = half_width_ + margin;
 
-  // Overhang da quina dianteira externa em curva
-  double corner_overhang = computeCornerOverhang(std::abs(steering_angle));
-
-  // Direção do esterço: positivo = curva à esquerda
-  // Quina externa = direita quando vira à esquerda e vice-versa
-  double left_expansion  = 0.0;
-  double right_expansion = 0.0;
-
-  if (steering_angle > 0.01) {
-    // Curva à esquerda: quina dianteira direita é a externa
-    right_expansion = corner_overhang;
-  } else if (steering_angle < -0.01) {
-    // Curva à direita: quina dianteira esquerda é a externa
-    left_expansion = corner_overhang;
+  // Em curva, as quinas do lado EXTERNO varrem uma faixa além da lateral.
+  // Curva à esquerda (esterço > 0): lado externo = direita, e vice-versa.
+  const auto swing = computeCornerSwing(std::abs(steering_angle));
+  double left_front = 0.0, left_rear = 0.0, right_front = 0.0, right_rear = 0.0;
+  if (steering_angle > kStraightThreshold) {
+    right_front = swing.front;
+    right_rear  = swing.rear;
+  } else if (steering_angle < -kStraightThreshold) {
+    left_front = swing.front;
+    left_rear  = swing.rear;
   }
 
-  // Tail swing traseiro (menor que o frontal, ~30% do overhang)
-  double tail_swing = corner_overhang * 0.3;
-
   // ── 4 vértices do polígono (sentido anti-horário) ──
-  // Frente-esquerda
-  geometry_msgs::msg::Point32 fl;
-  fl.x = front;
-  fl.y = width + left_expansion;
-  fl.z = 0.0;
-
-  // Frente-direita
-  geometry_msgs::msg::Point32 fr;
-  fr.x = front;
-  fr.y = -(width + right_expansion);
-  fr.z = 0.0;
-
-  // Traseira-direita (com tail swing do lado oposto ao esterço)
-  geometry_msgs::msg::Point32 rr;
-  rr.x = rear;
-  rr.y = -(width + (steering_angle > 0 ? tail_swing : 0.0));
-  rr.z = 0.0;
-
-  // Traseira-esquerda
-  geometry_msgs::msg::Point32 rl;
-  rl.x = rear;
-  rl.y = width + (steering_angle < 0 ? tail_swing : 0.0);
-  rl.z = 0.0;
+  geometry_msgs::msg::Point32 fl, fr, rr, rl;
+  fl.x = front; fl.y = width + left_front;
+  fr.x = front; fr.y = -(width + right_front);
+  rr.x = rear;  rr.y = -(width + right_rear);
+  rl.x = rear;  rl.y = width + left_rear;
 
   polygon.points = {fl, fr, rr, rl};
-
   return polygon;
 }
 
 // ─────────────────────────────────────────────────────────────
-// Calcula o overhang lateral da quina dianteira externa
+// Quanto as quinas externas passam da lateral do carro em curva
 //
-// Geometria Ackermann:
-//   R = wheelbase / tan(steering_angle)   — raio de curvatura
-//   A quina externa está a sqrt(R² + (wheelbase + half_length_front)²) do centro
-//   O overhang lateral = distância_quina_ao_centro_do_arco - R - half_width
+// Geometria Ackermann (modelo bicicleta):
+//   R = wheelbase / tan(esterço) — raio do EIXO TRASEIRO
+//   O centro de giro fica na linha do eixo traseiro, que está
+//   rear_axle_offset metros ATRÁS do base_link.
+//   Quina externa a uma distância longitudinal dx do eixo traseiro:
+//     raio da quina = sqrt(dx² + (R + half_width)²)
+//     excedente lateral = raio da quina - (R + half_width)
 // ─────────────────────────────────────────────────────────────
-double DynamicFootprintNode::computeCornerOverhang(double abs_steering)
+DynamicFootprintNode::CornerSwing DynamicFootprintNode::computeCornerSwing(double abs_steering)
 {
-  if (abs_steering < 0.01) {
-    return 0.0;  // Reto — sem overhang
+  if (abs_steering < kStraightThreshold) {
+    return {0.0, 0.0};
   }
 
-  // Raio de curvatura do eixo traseiro (referência Ackermann)
-  double R = wheelbase_ / std::tan(abs_steering);
+  const double R = wheelbase_ / std::tan(abs_steering);
+  const double outer = R + half_width_;
+  const double dx_front = half_length_front_ + rear_axle_offset_;
+  const double dx_rear  = half_length_rear_ - rear_axle_offset_;
 
-  // Distância do centro de curvatura à quina dianteira externa
-  // Centro de curvatura está perpendicular ao eixo traseiro a R metros
-  double dist_to_front_corner = std::sqrt(
-    std::pow(R + half_width_, 2.0) +
-    std::pow(wheelbase_ + half_length_front_, 2.0)
-  );
-
-  // Overhang = quanto a quina sai além do raio + largura base
-  double overhang = dist_to_front_corner - R - half_width_;
+  CornerSwing swing;
+  swing.front = std::hypot(dx_front, outer) - outer;
+  swing.rear  = std::hypot(dx_rear, outer) - outer;
 
   // Clamp: nunca negativo e nunca maior que a largura do carro
-  return std::clamp(overhang, 0.0, half_width_);
+  swing.front = std::clamp(swing.front, 0.0, half_width_);
+  swing.rear  = std::clamp(swing.rear, 0.0, half_width_);
+  return swing;
 }
 
 }  // namespace camaro_nav

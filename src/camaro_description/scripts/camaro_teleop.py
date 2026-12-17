@@ -50,8 +50,16 @@ normal_aceleration = acceleration_rate;
 normal_deceleration = deceleration_rate;
 
 # ==================== TOGGLE DE ACELERAÇÃO/DESACELERAÇÃO ====================
-# Default: DESLIGADO -> resposta linear/instantânea (sem rampa)
-usar_aceleracao = False
+# Default: LIGADO -> rampa suave (Ackermann não aceita degrau de 0->1.5 m/s,
+# patina e salta a odometria). Desligar só se quiser resposta seca.
+usar_aceleracao = True
+
+# --- Cinemática Ackermann real do Camaro (casada com camaro.gazebo) ---
+# R_min = L / tan(delta_max) = 0.71 / tan(0.6) ~= 1.04 m
+WHEELBASE = 0.71
+MAX_STEER = 0.6
+import math as _math
+TAN_MAX_STEER = _math.tan(MAX_STEER)  # ~= 0.684
 
 # Linhas de fundo
 linhas = []
@@ -201,6 +209,19 @@ while True:
 
     target_linear = eixo_linear * linear_speed
     target_angular = eixo_angular * angular_speed
+
+    # ==================== ACOPLAMENTO ACKERMANN ====================
+    # Carro não gira parado: sem velocidade linear, não há yaw possível.
+    # wz_max_fisico = |v| * tan(delta_max) / L. Acima disso o Gazebo ignora
+    # (parece "travado") ou derrapa. Limita aqui em vez de mandar impossível.
+    if abs(target_linear) < 0.05:
+        target_angular = 0.0
+    else:
+        wz_max_fisico = abs(target_linear) * TAN_MAX_STEER / WHEELBASE
+        if target_angular > wz_max_fisico:
+            target_angular = wz_max_fisico
+        elif target_angular < -wz_max_fisico:
+            target_angular = -wz_max_fisico
 
     if teclas[pygame.K_SPACE]:
         current_linear = current_angular = 0.0

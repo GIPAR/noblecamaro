@@ -1,8 +1,9 @@
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, OpaqueFunction, SetEnvironmentVariable
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 import xacro
 
@@ -11,24 +12,54 @@ def generate_launch_description():
     xacro_file = os.path.join(pkg, 'urdf', 'camaro.xacro')
     robot_description = xacro.process_file(xacro_file).toxml()
 
-    # Escolha do mundo: ros2 launch ... gazebo.launch.py world:=corridor_rooms_high.sdf
+    # Escolha do mundo (com ou sem extensão):
+    #   ros2 launch camaro_description gazebo.launch.py world:=corridor_rooms_high.sdf
+    #   ros2 launch camaro_description gazebo.launch.py world:=corridor_rooms
     world_arg = DeclareLaunchArgument(
         'world',
         default_value='corridor_rooms_high.sdf',
-        description='Arquivo de mundo dentro de worlds/'
+        description='Arquivo de mundo dentro de worlds/ (.sdf ou .world; extensão opcional)'
     )
-    world_file = PathJoinSubstitution([pkg, 'worlds', LaunchConfiguration('world')])
+
+    # Partição própria do Gazebo: isola o Camaro de outras simulações abertas
+    # (ex.: NARA). Sem isso, como os mundos se chamam "default" nos dois
+    # projetos, o robô era criado dentro do Gazebo que já estivesse aberto.
+    gz_partition_arg = DeclareLaunchArgument(
+        'gz_partition', default_value='camaro',
+        description='GZ_PARTITION usada pelo Gazebo e pelas bridges do Camaro'
+    )
+    gz_partition = SetEnvironmentVariable('GZ_PARTITION', LaunchConfiguration('gz_partition'))
+
+    # dashboard:=false não sobe web_video_server/rosbridge/depth_viz
+    # (simulação mais leve e sem ocupar as portas 8080/9090)
+    dashboard_arg = DeclareLaunchArgument(
+        'dashboard', default_value='true',
+        description='Sobe web_video_server (8080), rosbridge (9090) e depth_viz'
+    )
+    dashboard = IfCondition(LaunchConfiguration('dashboard'))
 
     # === GAZEBO SIM ===
     # GZ_HEADLESS=1 roda só o servidor (sem GUI) — útil para testes/CI
-    gz_args = ['gz', 'sim', '-r']
-    if os.environ.get('GZ_HEADLESS', '0') == '1':
-        gz_args.append('-s')
-    gz_args.append(world_file)
-    gz_sim = ExecuteProcess(
-        cmd=gz_args,
-        output='screen'
-    )
+    def launch_gz(context):
+        world = LaunchConfiguration('world').perform(context)
+        world_file = os.path.join(pkg, 'worlds', world)
+        if not os.path.exists(world_file):
+            for ext in ('.sdf', '.world'):
+                if os.path.exists(world_file + ext):
+                    world_file += ext
+                    break
+            else:
+                disponiveis = sorted(os.listdir(os.path.join(pkg, 'worlds')))
+                raise RuntimeError(
+                    f"Mundo '{world}' não encontrado em worlds/. Disponíveis: {disponiveis}")
+        gz_args = ['gz', 'sim', '-r']
+        if os.environ.get('GZ_HEADLESS', '0') == '1':
+            # sensores com renderização (LiDAR GPU, câmeras) precisam de EGL sem tela
+            gz_args += ['-s', '--headless-rendering']
+        gz_args.append(world_file)
+        return [ExecuteProcess(cmd=gz_args, output='screen')]
+
+    gz_sim = OpaqueFunction(function=launch_gz)
 
     # === ROBOT STATE PUBLISHER ===
     robot_state_publisher_node = Node(
@@ -69,6 +100,9 @@ def generate_launch_description():
             '/zed/zed_node/rgb/image_raw/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo',
             '/zed/zed_node/rgb/image_raw/points@sensor_msgs/msg/PointCloud2[gz.msgs.PointCloudPacked',
             '/camera_user/image/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo',
+            # IMU e profundidade de navegação (nuvem leve usada pelo costmap)
+            '/imu@sensor_msgs/msg/Imu[gz.msgs.IMU',
+            '/zed/nav_depth/points@sensor_msgs/msg/PointCloud2[gz.msgs.PointCloudPacked',
         ],
         remappings=[
             ('/model/smart_camaro/cmd_vel', '/cmd_vel'),
@@ -129,7 +163,8 @@ def generate_launch_description():
         executable='web_video_server',
         name='web_video_server',
         parameters=[{'port': 8080}],
-        output='screen'
+        output='screen',
+        condition=dashboard
     )
 
     # === ROSBRIDGE: odometria para o dashboard via ws://localhost:9090 ===
@@ -141,7 +176,8 @@ def generate_launch_description():
         executable='rosbridge_websocket',
         name='rosbridge_websocket',
         parameters=[{'port': 9090}],
-        output='screen'
+        output='screen',
+        condition=dashboard
     )
 
     # === DEPTH VIZ: converte a profundidade float32 da ZED em imagem
@@ -153,11 +189,15 @@ def generate_launch_description():
         executable='depth_viz_node.py',
         name='depth_viz',
         output='screen',
-        parameters=[{'use_sim_time': True}]
+        parameters=[{'use_sim_time': True}],
+        condition=dashboard
     )
 
     return LaunchDescription([
+        gz_partition_arg,
+        gz_partition,
         world_arg,
+        dashboard_arg,
         gz_sim,
         robot_state_publisher_node,
         spawn_entity,

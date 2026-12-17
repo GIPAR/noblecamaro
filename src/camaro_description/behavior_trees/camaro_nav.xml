@@ -1,15 +1,52 @@
+<!--
+  BT de navegação do Camaro (Ackermann).
+
+  - Replaneja só quando o caminho fica inválido (obstáculo novo) ou o objetivo
+    muda. Replanejar o Hybrid-A* a 1 Hz fixo fazia o caminho trocar de lado
+    a cada segundo e o MPPI ficava "indeciso".
+  - Recuperação em rodízio, da mais barata para a mais cara:
+      1. limpa os costmaps (obstáculos "fantasma" são a causa mais comum)
+      2. BackUp -> plugin camaro_nav/AckermannRecovery (ré ou 3 pontos)
+      3. espera alguns segundos (ex.: pessoa passando)
+    Não há Spin: um Ackermann não gira no próprio eixo.
+-->
 <root BTCPP_format="4" main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
     <RecoveryNode number_of_retries="6" name="NavigateRecovery">
       <PipelineSequence name="NavigateWithReplanning">
         <RateController hz="1.0">
-          <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+          <RecoveryNode number_of_retries="1" name="ComputePathToPose">
+            <Fallback name="ReplanIfNeeded">
+              <ReactiveSequence name="KeepCurrentPath">
+                <Inverter>
+                  <GlobalUpdatedGoal/>
+                </Inverter>
+                <IsPathValid path="{path}"/>
+              </ReactiveSequence>
+              <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+            </Fallback>
+            <ClearEntireCostmap name="ClearGlobalCostmap-Context"
+                                service_name="global_costmap/clear_entirely_global_costmap"/>
+          </RecoveryNode>
         </RateController>
-        <FollowPath path="{path}" controller_id="FollowPath"/>
+        <RecoveryNode number_of_retries="1" name="FollowPath">
+          <FollowPath path="{path}" controller_id="FollowPath"/>
+          <ClearEntireCostmap name="ClearLocalCostmap-Context"
+                              service_name="local_costmap/clear_entirely_local_costmap"/>
+        </RecoveryNode>
       </PipelineSequence>
       <ReactiveFallback name="RecoveryFallback">
         <GoalUpdated/>
-        <BackUp name="BackUpRecovery" backup_dist="0.60" backup_speed="0.15"/>
+        <RoundRobin name="RecoveryActions">
+          <Sequence name="ClearingActions">
+            <ClearEntireCostmap name="ClearLocalCostmap-Subtree"
+                                service_name="local_costmap/clear_entirely_local_costmap"/>
+            <ClearEntireCostmap name="ClearGlobalCostmap-Subtree"
+                                service_name="global_costmap/clear_entirely_global_costmap"/>
+          </Sequence>
+          <BackUp name="AckermannRecovery" backup_dist="0.60" backup_speed="0.12"/>
+          <Wait name="WaitRecovery" wait_duration="3.0"/>
+        </RoundRobin>
       </ReactiveFallback>
     </RecoveryNode>
   </BehaviorTree>

@@ -19,3 +19,9 @@ Thumbs.db
 
 # Cache do Gazebo
 .gazebo/
+
+# Backup do dashboard camaro_config.py
+.backup_configurador/
+src/camaro_description/.backup_configurador/
+ultima_config.json
+iniciar_simulacao.sh

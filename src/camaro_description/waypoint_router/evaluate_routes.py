@@ -1,5 +1,5 @@
 """
-Avalia as 24 rotas geradas usando o planejador global do Nav2
+Avalia as 64 rotas geradas usando o planejador global do Nav2
 (nav2_simple_commander) -- sem mover o robô de verdade, só pedindo o
 caminho planejado (getPath) para cada trecho e medindo:
 

@@ -3,14 +3,28 @@
 
   <xacro:include filename="camaro.gazebo" />
 
+  <!-- ========== DIMENSÕES DO CHASSI ========== -->
+  <!-- Medidas tiradas da malha camaronovo.glb já escalada (0.0012):
+       x ±0.60, y ±0.33, z 0.018..0.378 (com o offset visual de 0.18).
+       A caixa de colisão e o footprint do Nav2 (nav2_params*.yaml) usam
+       essas mesmas medidas — se mudar aqui, mude lá também. -->
+  <xacro:property name="chassis_length" value="1.20"/>
+  <xacro:property name="chassis_width"  value="0.66"/>
+  <xacro:property name="chassis_height" value="0.30"/>
+  <xacro:property name="chassis_z"      value="0.20"/>
+  <!-- Massa ESTIMADA do chassi (sem as rodas). Troque pelo valor medido
+       do Camaro real: ela muda frenagem, derrapagem e o comportamento em curva. -->
+  <xacro:property name="chassis_mass"   value="15.0"/>
+
   <!-- ========== CHASSI PRINCIPAL ========== -->
   <link name="base_link">
     <inertial>
-      <origin rpy="0 0 0" xyz="0 0 0"/>
-      <mass value="5"/>
-      <inertia ixx="0.041666" ixy="0.0" ixz="0.0"
-               iyy="0.108333" iyz="0.0"
-               izz="0.141666"/>
+      <origin rpy="0 0 0" xyz="0 0 ${chassis_z}"/>
+      <mass value="${chassis_mass}"/>
+      <!-- Inércia de caixa sólida com as dimensões da colisão -->
+      <inertia ixx="${chassis_mass * (chassis_width**2 + chassis_height**2) / 12.0}" ixy="0.0" ixz="0.0"
+               iyy="${chassis_mass * (chassis_length**2 + chassis_height**2) / 12.0}" iyz="0.0"
+               izz="${chassis_mass * (chassis_length**2 + chassis_width**2) / 12.0}"/>
     </inertial>
     
     <visual>
@@ -23,9 +37,9 @@
     </visual>
 
     <collision>
-      <origin xyz="0 0 0.15" rpy="0 0 0"/> 
+      <origin xyz="0 0 ${chassis_z}" rpy="0 0 0"/> 
       <geometry>
-        <box size="0.6 0.46 0.15"/>
+        <box size="${chassis_length} ${chassis_width} ${chassis_height}"/>
       </geometry>
     </collision>
   </link>
@@ -48,7 +62,9 @@
     <child link="front_left_wheel_steering_link"/>
     <origin xyz="0.375 0.23 0.11" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
-    <limit lower="-0.6" upper="0.6" effort="25" velocity="1.0"/>
+    <!-- velocity 2.5 rad/s: 0.6 rad de esterço em ~0.25 s.
+         Antes 1.0 deixava a curva "aberta" no teleop rápido. -->
+    <limit lower="-0.6" upper="0.6" effort="25" velocity="2.5"/>
   </joint>
 
   <!-- ========== DIREÇÃO DIANTEIRA DIREITA ========== -->
@@ -68,7 +84,9 @@
     <child link="front_right_wheel_steering_link"/>
     <origin xyz="0.375 -0.23 0.11" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
-    <limit lower="-0.6" upper="0.6" effort="25" velocity="1.0"/>
+    <!-- velocity 2.5 rad/s: 0.6 rad de esterço em ~0.25 s.
+         Antes 1.0 deixava a curva "aberta" no teleop rápido. -->
+    <limit lower="-0.6" upper="0.6" effort="25" velocity="2.5"/>
   </joint>
 
   <!-- ========== RODA DIANTEIRA ESQUERDA ========== -->
@@ -265,6 +283,25 @@
     <parent link="zed_support"/>
     <child link="zed_mount"/>
     <origin xyz="0 0 0.60" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Câmera de profundidade de navegação (baixa resolução, mesma posição da
+       ZED). Alimenta o costmap com obstáculos acima do LiDAR (mesas,
+       prateleiras). A ZED "cheia" (640x480) continua só para o dashboard:
+       a nuvem dela tem ~300 mil pontos por quadro, pesada demais pro Nav2. -->
+  <link name="zed_nav_depth_link"/>
+  <joint name="zed_nav_depth_joint" type="fixed">
+    <parent link="zed_mount"/>
+    <child link="zed_nav_depth_link"/>
+    <origin xyz="0 0 0.015" rpy="0 0 0"/>
+  </joint>
+
+  <!-- IMU no centro do chassi (para EKF / robot_localization no futuro) -->
+  <link name="imu_link"/>
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin xyz="0 0 0.20" rpy="0 0 0"/>
   </joint>
 
   <!-- Câmera do usuário (2D), virada para trás, sobre a ZED -->

@@ -1,8 +1,8 @@
 # ============================================================
 # NAV2 - Parâmetros do Smart Camaro 
-# Localização: SLAM Toolbox (publica map → odom)
-# Steering: Ackermann
-# Dimensões: 0.6m x 0.46m
+# Localização: AMCL sobre mapa salvo (ou SLAM Toolbox com slam:=true)
+# Steering: Ackermann (raio mínimo 1.04 m)
+# Dimensões reais (malha): 1.20 m x 0.66 m — footprint com ~2 cm de folga
 # ============================================================
 
 bt_navigator:
@@ -13,7 +13,7 @@ bt_navigator:
     odom_topic: /odom
     bt_loop_duration: 10
     default_server_timeout: 20
-    default_nav_to_pose_bt_xml: "/home/smart-camaro/noblecamaro-main/install/camaro_description/share/camaro_description/behavior_trees/camaro_nav.xml"
+    default_nav_to_pose_bt_xml: ""  # Passado pelo launch file
     goals_blackboard_id: goals
     path_blackboard_id: path
     navigators: ['navigate_to_pose']
@@ -39,8 +39,8 @@ controller_server:
 
     general_goal_checker:
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 1.5
-      yaw_goal_tolerance: 6.28
+      xy_goal_tolerance: 0.20
+      yaw_goal_tolerance: 0.25
       stateful: false
 
     FollowPath:
@@ -48,8 +48,8 @@ controller_server:
       time_steps: 56
       model_dt: 0.05
       batch_size: 1000
-      ax_max: 3.0
-      ax_min: -3.0
+      ax_max: 1.2    # < max_acceleration do plugin Ackermann (1.5)
+      ax_min: -1.2
       ay_max: 3.0
       az_max: 3.5
       vx_std: 0.2
@@ -143,18 +143,34 @@ local_costmap:
       width: 4
       height: 4
       resolution: 0.05
-      footprint: "[[0.30, 0.23], [0.30, -0.23], [-0.30, -0.23], [-0.30, 0.23]]"
+      footprint: "[[0.62, 0.34], [0.62, -0.34], [-0.62, -0.34], [-0.62, 0.34]]"
       plugins: ["voxel_layer", "inflation_layer"]
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: true
         publish_voxel_map: true
         origin_z: 0.0
-        z_resolution: 0.05
+        z_resolution: 0.08   # 16 voxels x 0.08 = 1.28 m (robô tem ~0.9 m)
         z_voxels: 16
-        max_obstacle_height: 2.0
+        max_obstacle_height: 1.28
         mark_threshold: 0
-        observation_sources: scan
+        footprint_clearing_enabled: true
+        # scan  = LiDAR a 6 cm do chão (pés de mesa, paredes, caixas)
+        # depth = câmera de profundidade (tampos, prateleiras, obstáculos altos)
+        observation_sources: scan depth
+        depth:
+          topic: /zed/nav_depth/points
+          data_type: "PointCloud2"
+          # Acima do teto do chassi (0.38 m): a câmera fica atrás e vê o
+          # próprio robô; abaixo disso quem cuida é o LiDAR.
+          min_obstacle_height: 0.42
+          max_obstacle_height: 1.2
+          clearing: true
+          marking: true
+          obstacle_max_range: 3.0
+          obstacle_min_range: 0.0
+          raytrace_max_range: 4.0
+          raytrace_min_range: 0.0
         scan:
           topic: /scan_filtered
           max_obstacle_height: 2.0
@@ -167,8 +183,9 @@ local_costmap:
           obstacle_min_range: 0.25
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
+        # raio >= raio circunscrito do footprint (~0.70 m)
         cost_scaling_factor: 3.0
-        inflation_radius: 0.50
+        inflation_radius: 0.75
       always_send_full_costmap: true
 
 global_costmap:
@@ -181,7 +198,7 @@ global_costmap:
       robot_base_frame: base_link
       resolution: 0.05
       track_unknown_space: true
-      footprint: "[[0.30, 0.23], [0.30, -0.23], [-0.30, -0.23], [-0.30, 0.23]]"
+      footprint: "[[0.62, 0.34], [0.62, -0.34], [-0.62, -0.34], [-0.62, 0.34]]"
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
@@ -189,7 +206,19 @@ global_costmap:
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
-        observation_sources: scan
+        footprint_clearing_enabled: true
+        observation_sources: scan depth
+        depth:
+          topic: /zed/nav_depth/points
+          data_type: "PointCloud2"
+          min_obstacle_height: 0.42
+          max_obstacle_height: 1.2
+          clearing: true
+          marking: true
+          obstacle_max_range: 3.0
+          obstacle_min_range: 0.0
+          raytrace_max_range: 4.0
+          raytrace_min_range: 0.0
         scan:
           topic: /scan_filtered
           max_obstacle_height: 2.0
@@ -202,8 +231,10 @@ global_costmap:
           obstacle_min_range: 0.25
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 3.0
-        inflation_radius: 0.50
+        # raio >= raio circunscrito (exigido pelo Smac Hybrid para checar
+        # colisão com o footprint); decaimento mais suave = caminho pelo meio
+        cost_scaling_factor: 2.5
+        inflation_radius: 0.85
       always_send_full_costmap: true
 
 map_saver:
@@ -257,19 +288,28 @@ smoother_server:
 behavior_server:
   ros__parameters:
     use_sim_time: true
-    costmap_topic: local_costmap/costmap_raw
-    footprint_topic: local_costmap/published_footprint
+    local_costmap_topic: local_costmap/costmap_raw
+    global_costmap_topic: global_costmap/costmap_raw
+    local_footprint_topic: local_costmap/published_footprint
+    global_footprint_topic: global_costmap/published_footprint
     cycle_frequency: 10.0
     
     behavior_plugins: ["backup", "drive_on_heading", "wait"]
   
-    # Configuração detalhada do Backup (ré) - mais persistente
+    # Recovery customizado do Camaro (ré reta ou manobra de 3 pontos),
+    # registrado como "backup" para o nó <BackUp> da BT usar este plugin.
+    # Ele simula as manobras no costmap local com o footprint real e
+    # executa em malha fechada pela odometria.
     backup:
-      plugin: "nav2_behaviors::BackUp"
-      backup_dist: 0.45
+      plugin: "camaro_nav/AckermannRecovery"
+      wheelbase: 0.71
+      max_steering_angle: 0.6
+      steering_usage: 0.9
       backup_speed: 0.12
-      max_backup_time: 25.0       # ← mais tempo pra tentar se recuperar
-      simulate_ahead_time: 2.5
+      max_speed: 0.20
+      min_useful_dist: 0.15
+      simulate_ahead_time: 1.5
+      max_maneuver_time: 30.0
 
     drive_on_heading:
       plugin: "nav2_behaviors::DriveOnHeading"
@@ -277,6 +317,7 @@ behavior_server:
     wait:
       plugin: "nav2_behaviors::Wait"
     
+    local_frame: odom
     global_frame: odom
     robot_base_frame: base_link
     transform_tolerance: 0.5
@@ -320,30 +361,29 @@ collision_monitor:
     source_timeout: 5.0
     stop_pub_timeout: 2.0
     base_shift_correction: true
-    polygons: ["PolygonFront", "PolygonSides", "PolygonRear"]
-    PolygonFront:
+    # FootprintApproach: simula o comando atual com o footprint real e
+    #   reduz a velocidade para não bater em até 1.2 s. Ao contrário de um
+    #   polígono "stop" fixo na frente, deixa o robô dar ré para longe de
+    #   um obstáculo frontal (o recovery não fica travado).
+    # SlowdownZone: anel ~25 cm em volta do chassi, reduz a velocidade.
+    polygons: ["FootprintApproach", "SlowdownZone"]
+    FootprintApproach:
       type: "polygon"
-      points: "[[0.55, 0.28], [0.55, -0.28], [0.10, -0.28], [0.10, 0.28]]"
-      action_type: "stop"
+      points: "[[0.62, 0.34], [0.62, -0.34], [-0.62, -0.34], [-0.62, 0.34]]"
+      action_type: "approach"
+      time_before_collision: 1.2
+      simulation_time_step: 0.1
       min_points: 3
       visualize: true
-      polygon_pub_topic: "polygon_front"
-    PolygonSides:
+      polygon_pub_topic: "polygon_approach"
+    SlowdownZone:
       type: "polygon"
-      points: "[[0.10, 0.38], [0.10, -0.38], [-0.40, -0.38], [-0.40, 0.38]]"
+      points: "[[0.90, 0.50], [0.90, -0.50], [-0.80, -0.50], [-0.80, 0.50]]"
       action_type: "slowdown"
-      slowdown_ratio: 0.3
-      min_points: 3
+      slowdown_ratio: 0.5
+      min_points: 4
       visualize: true
-      polygon_pub_topic: "polygon_sides"
-    PolygonRear:
-      type: "polygon"
-      points: "[[-0.35, 0.25], [-0.35, -0.25], [-0.55, -0.25], [-0.55, 0.25]]"
-      action_type: "slowdown"
-      slowdown_ratio: 0.3
-      min_points: 3
-      visualize: true
-      polygon_pub_topic: "polygon_rear"
+      polygon_pub_topic: "polygon_slowdown"
     observation_sources: ["scan"]
     scan:
       type: "scan"
@@ -358,7 +398,7 @@ amcl:
     scan_topic: /scan_filtered
     set_initial_pose: true
     initial_pose:
-      x: 2.0
+      x: -4.0
       y: 0.0
       z: 0.0
       yaw: 0.0

@@ -22,6 +22,7 @@ find_package(nav2_msgs REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
+find_package(nav2_costmap_2d REQUIRED)
 
 # ============================================================
 # CAMADA 1 — Nó de footprint dinâmico
@@ -54,6 +55,7 @@ ament_target_dependencies(ackermann_recovery_plugin
   nav2_behaviors
   nav2_util
   nav2_msgs
+  nav2_costmap_2d
   pluginlib
   tf2
   tf2_ros
@@ -80,6 +82,7 @@ install(PROGRAMS
   ${CMAKE_CURRENT_SOURCE_DIR}/scripts/tf_remapper.py
   ${CMAKE_CURRENT_SOURCE_DIR}/scripts/camaro_teleop.py
   ${CMAKE_CURRENT_SOURCE_DIR}/scripts/depth_viz_node.py
+  ${CMAKE_CURRENT_SOURCE_DIR}/scripts/camaro_config.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
